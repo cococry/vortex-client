@@ -1,2 +1,43 @@
 # vortex-client
-C client library for writing compositor shells for vortex
+
+This is the offical C client-library for [vortex](https://github.com/cococry/vortex), the high-performance, independent Wayland compositor written in C.
+It is a wrapper around multiple vortex protocols that can be compared with the X11 client library but for a Wayland instead of an X server.
+
+## Building
+
+Make sure you have the required dependencies installed (Debian packages shown):
+```console
+sudo apt install build-essential meson ninja-build pkg-config libwayland-dev
+```
+
+Clone & Build:
+```console
+git clone https://github.com/cococry/vortex.git
+cd vortex
+
+# needs to be in $PATH
+meson setup build --prefix="$HOME/.local"
+meson compile -C build
+meson install -C build
+```
+
+You can also build a static library by specifying `-Ddefault_library=static` in the meson setup. 
+
+To install, use the following after building:
+```console
+sudo ninja -C build install
+```
+
+## Using it
+
+If you built `vortex-client` as a shared library and installed it globally, simply compile your shell like this: 
+```console
+cc -o vortex-shell shell.c -lvortex-client
+```
+
+If you built statically, add `-lwayland-client`.
+
+
+## Documentation
+
+You can take a look at the <vortex-client/vortex.h> header. Every interface is documented with source code comments. 
