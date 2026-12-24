@@ -40,4 +40,4 @@ If you built statically, add `-lwayland-client`.
 
 ## Documentation
 
-You can take a look at the <vortex-client/vortex.h> header. Every interface is documented with source code comments. 
+You can take a look at the [<vortex-client/vortex.h> header](https://github.com/cococry/vortex-client/blob/main/include/vortex-client/vortex.h). Every interface is documented with source code comments. 
