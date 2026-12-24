@@ -22,7 +22,7 @@
 
 #define _GNU_SOURCE
 
-#include <vortex-client/vortex.h>
+#include "internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -39,12 +39,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client-core.h>
-
-struct vt_state_t {
-  struct wl_display *display;
-  pid_t              server;
-  char               socket_name[sizeof(((struct sockaddr_un *)0)->sun_path)];
-};
 
 static int                _spawn_server(struct vt_state_t              *state,
                                         const struct vt_init_options_t *options);
@@ -227,19 +221,61 @@ struct vt_state_t *vt_state_init(const struct vt_init_options_t *options) {
   return state;
 }
 
+struct vt_state_t *vt_connect(const char *display_name) {
+  struct vt_state_t *state = calloc(1, sizeof(*state));
+  if (!state)
+    return NULL;
+
+  state->display = wl_display_connect(display_name);
+  if (!state->display) {
+    int error = errno;
+    free(state);
+    errno = error;
+    return NULL;
+  }
+
+  const char *name = display_name;
+  if (!name && !getenv("WAYLAND_SOCKET")) {
+    name = getenv("WAYLAND_DISPLAY");
+    if (!name)
+      name = "wayland-0";
+  }
+
+  if (name && strlen(name) < sizeof(state->socket_name))
+    strcpy(state->socket_name, name);
+
+  return state;
+}
+
+struct vt_state_t *vt_attach(struct wl_display *display) {
+  if (!display) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  struct vt_state_t *state = calloc(1, sizeof(*state));
+  if (!state)
+    return NULL;
+
+  state->display = display;
+  state->borrowed = true;
+  return state;
+}
+
 struct wl_display *vt_get_display(const struct vt_state_t *state) {
   return state ? state->display : NULL;
 }
 
 const char *vt_get_socket_name(const struct vt_state_t *state) {
-  return state ? state->socket_name : NULL;
+  return state && state->socket_name[0] ? state->socket_name : NULL;
 }
 
 void vt_state_fini(struct vt_state_t *state) {
   if (!state)
     return;
 
-  if (state->display)
+  vt_session_finish(state);
+  if (state->display && !state->borrowed)
     wl_display_disconnect(state->display);
 
   _stop_server(state->server);

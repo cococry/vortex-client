@@ -1,7 +1,7 @@
 project(
   'vortex-client',
   'c',
-  version: '0.1.0',
+  version: '0.2.0',
   meson_version: '>=1.1',
   default_options: [
     'default_library=shared',
@@ -13,19 +13,36 @@ project(
 
 vortex_client_inc = include_directories('include')
 dep_wayland_client = dependency('wayland-client')
+dep_xkbcommon = dependency('xkbcommon')
+
+vortex_protocols = subproject('vortex-protocols').get_variable('vortex_protocols')
+
+wayland_scanner = find_program('wayland-scanner')
+protocol_sources = []
+foreach protocol : ['vt-shell-v1', 'vt-keybinds-v1', 'vt-window-list-v1']
+  foreach mode : ['client-header', 'private-code']
+    suffix = mode == 'client-header' ? '-client-protocol.h' : '-protocol.c'
+    protocol_sources += custom_target(
+      protocol + '-' + mode,
+      input: vortex_protocols[protocol],
+      output: protocol + suffix,
+      command: [wayland_scanner, mode, '@INPUT@', '@OUTPUT@'],
+    )
+  endforeach
+endforeach
 
 vortex_client_lib = library(
   'vortex-client',
-  sources: ['src/client.c'],
+  sources: ['src/client.c', 'src/shell.c'] + protocol_sources,
   include_directories: vortex_client_inc,
-  dependencies: dep_wayland_client,
+  dependencies: [dep_wayland_client, dep_xkbcommon],
   install: true,
 )
 
 vortex_client_dep = declare_dependency(
   link_with: vortex_client_lib,
   include_directories: vortex_client_inc,
-  dependencies: dep_wayland_client,
+  dependencies: [dep_wayland_client, dep_xkbcommon],
 )
 
 install_headers(
@@ -39,6 +56,6 @@ import('pkgconfig').generate(
   description: 'Vortex compositor client library',
   version: meson.project_version(),
   libraries: vortex_client_lib,
-  requires_private: ['wayland-client'],
+  requires_private: ['wayland-client', 'xkbcommon'],
   subdirs: ['.', 'vortex-client'],
 )

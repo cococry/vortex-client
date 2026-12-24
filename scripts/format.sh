@@ -29,4 +29,11 @@ find "$SRC" \
   -print0 |
   xargs -0 clang-format -i
 
+INC="$ROOT/include"
+
+find "$INC" \
+  \( -name '*.c' -o -name '*.h' \) \
+  -print0 |
+  xargs -0 clang-format -i
+
 echo "Formatted C files successfully."

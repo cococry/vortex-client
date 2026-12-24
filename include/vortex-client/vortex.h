@@ -22,17 +22,22 @@
 
 #pragma once
 
+#include <stdbool.h>
+#include <stdint.h>
+
 struct wl_display;
+struct wl_output;
 
 /* Opaque Vortex client state. */
 struct vt_state_t;
 
+/* Configure the server started by vt_state_init(). */
 struct vt_init_options_t {
-  /* Optional path or executable name. Defaults to vortex-server on PATH. */
+  /* Select the server executable. Defaults to vortex-server on PATH. */
   const char *server_path;
 
-  /* Optional NULL-terminated server arguments, excluding argv[0] and
-   * --ready-fd. The strings are only borrowed during initialization. */
+  /* Pass extra arguments to the server. Use a NULL-terminated array without
+   * argv[0] or --ready-fd. The strings are borrowed during initialization. */
   const char *const *server_args;
 };
 
@@ -40,10 +45,280 @@ struct vt_init_options_t {
  * Returns NULL and sets errno on failure. */
 struct vt_state_t *vt_state_init(const struct vt_init_options_t *options);
 
-/* Borrow the Wayland connection until vt_state_fini(). */
-struct wl_display *vt_get_display(const struct vt_state_t *state);
-/* Borrow the Wayland socket name until vt_state_fini(). */
-const char        *vt_get_socket_name(const struct vt_state_t *state);
+/* Connect as a read-only client to an existing session.
+ * Pass NULL for the default Wayland display, or a socket name or absolute path.
+ * No server is launched. Returns NULL and sets errno on failure. */
+struct vt_state_t *vt_connect(const char *display_name);
 
-/* Disconnect and stop the server started by vt_state_init(). */
+/* Observe windows on a GUI's existing Wayland display.
+ * The application owns the display and dispatches its normal event queue.
+ * Keep the display alive until vt_state_fini(). */
+struct vt_state_t *vt_attach(struct wl_display *display);
+
+/* Return the Wayland display used by the state. Valid until vt_state_fini(). */
+struct wl_display *vt_get_display(const struct vt_state_t *state);
+
+/* Return the server socket name for WAYLAND_DISPLAY.
+ * Returns NULL when the connection has no known socket name. */
+const char *vt_get_socket_name(const struct vt_state_t *state);
+
+/* Release the state and its resources.
+ * Only vt_state_init() owns a server. An attached display stays connected. */
 void vt_state_fini(struct vt_state_t *state);
+
+/* Identify a mapped window. The handle expires after window_closed returns. */
+struct vt_window_t;
+
+/* Identify a registered keyboard or pointer binding. */
+struct vt_binding_t;
+
+/* Select the modifiers required for a binding. Combine flags with bitwise OR.
+ */
+enum vt_modifier_t {
+  VT_MOD_SHIFT = 1 << 0,
+  VT_MOD_CTRL = 1 << 1,
+  VT_MOD_ALT = 1 << 2,
+  VT_MOD_SUPER = 1 << 3,
+};
+
+/* Describe how a window occupies its output. Minimization is independent. */
+enum vt_window_mode_t {
+  VT_WINDOW_NORMAL,
+  VT_WINDOW_MAXIMIZED,
+  VT_WINDOW_FULLSCREEN,
+};
+
+/* Select the edges to resize.
+ * Combine one horizontal and one vertical edge for a corner. */
+enum vt_resize_edge_t {
+  VT_RESIZE_TOP = 1 << 0,
+  VT_RESIZE_BOTTOM = 1 << 1,
+  VT_RESIZE_LEFT = 1 << 2,
+  VT_RESIZE_RIGHT = 1 << 3,
+};
+
+/* Describe a window in global logical pixels. x and y locate its top-left
+ * corner. */
+struct vt_geometry_t {
+  int32_t x, y, width, height;
+};
+
+/* Select fields to track on a read-only connection.
+ * Window identity and lifetime are always tracked. */
+enum vt_event_t {
+  VT_EVENT_METADATA = 1 << 0,
+  VT_EVENT_GEOMETRY = 1 << 1,
+  VT_EVENT_STATE = 1 << 2,
+  VT_EVENT_FOCUS = 1 << 3,
+  VT_EVENT_ALL =
+      VT_EVENT_METADATA | VT_EVENT_GEOMETRY | VT_EVENT_STATE | VT_EVENT_FOCUS,
+};
+
+/* Receive window events during dispatch. All callbacks are optional and receive
+ * the data passed to vt_set_listener(). You should never call vt_state_fini()
+ * inside of callbacks.
+ */
+struct vt_listener_t {
+  /* Select fields for polling. Read-only clients also subscribe to fields
+   * with callbacks. Shells always receive the complete window state. */
+  uint32_t events;
+
+  /* Receive a newly mapped window with its initial geometry and state. */
+  void (*window_added)(struct vt_window_t *window, void *data);
+
+  /* Receive notice that a window unmapped. Remove it from shell-owned lists. */
+  void (*window_closed)(struct vt_window_t *window, void *data);
+
+  /* Receive the new keyboard focus, or NULL when focus is cleared. */
+  void (*focus_changed)(struct vt_window_t *window, void *data);
+
+  /* Receive the new pointer focus, or NULL when focus is cleared. */
+  void (*pointer_focus_changed)(struct vt_window_t *window, void *data);
+
+  /* Receive a pointer button press or release on a window. */
+  void (*button)(struct vt_window_t *window, uint32_t serial, uint32_t button,
+                 bool pressed, void *data);
+
+  /* Receive changes to the window title or application ID. */
+  void (*metadata_changed)(struct vt_window_t *window, void *data);
+
+  /* Receive a change to the window position or size. */
+  void (*geometry_changed)(struct vt_window_t *window, void *data);
+
+  /* Receive a change to the window mode or minimized state. */
+  void (*state_changed)(struct vt_window_t *window, void *data);
+
+  /* Handle a request to activate the window. */
+  void (*activate_requested)(struct vt_window_t *window, void *data);
+
+  /* Handle a request to change the window mode on the suggested output. */
+  void (*mode_requested)(struct vt_window_t *window, enum vt_window_mode_t mode,
+                         struct wl_output *output, void *data);
+
+  /* Handle a request to minimize the window. */
+  void (*minimize_requested)(struct vt_window_t *window, void *data);
+
+  /* Handle a client request to move or resize the window. */
+  void (*interaction_requested)(struct vt_window_t *window, uint32_t serial,
+                                uint32_t edges, void *data);
+
+  /* Receive notice that a move or resize has ended. */
+  void (*interaction_finished)(struct vt_window_t *window, void *data);
+
+  /* Receive a completed batch. Serial zero marks the initial snapshot. */
+  void (*done)(uint32_t serial, void *data);
+};
+
+/* Subscribe to window events and copy the listener.
+ * Call once per state. Only a state started with vt_state_init() claims the
+ * shell role. Dispatch until done(0) for the initial snapshot. Read-only
+ * discovery is asynchronous. A missing global is reported as ENOTSUP by
+ * vt_poll() or vt_dispatch(). Returns false and sets errno on setup failure. */
+bool vt_set_listener(struct vt_state_t          *state,
+                     const struct vt_listener_t *listener, void *data);
+
+/* Return the Wayland file descriptor for a host event loop. */
+int vt_get_fd(const struct vt_state_t *state);
+
+/* Return poll(2) interest flags for the connection.
+ * Watch for POLLIN and, when output is blocked, POLLOUT. */
+short vt_get_poll_events(const struct vt_state_t *state);
+
+/* Process available events without waiting for input.
+ * Call before drawing or when the display fd is ready. Returns the number of
+ * dispatched events or -1 on failure. Attached displays only dispatch queued
+ * events because the GUI owns the socket. */
+int vt_poll(struct vt_state_t *state);
+
+/* Wait for Wayland events and invoke callbacks on the calling thread.
+ * Returns the number of dispatched events, or -1 on failure.
+ * Use the GUI loop instead for attached displays. */
+int vt_dispatch(struct vt_state_t *state);
+
+/* Submit staged window and pointer binding requests. Read-only states return
+ * EPERM. Returns a serial acknowledged by done, or zero on failure. If errno is
+ * EBUSY, wait for the previous done event before retrying. */
+uint32_t vt_commit(struct vt_state_t *state);
+
+/* Enumerate mapped windows. Pass NULL for the first, then the previous
+ * result for the next. Returns NULL at the end. */
+struct vt_window_t *vt_get_next_window(const struct vt_state_t  *state,
+                                       const struct vt_window_t *after);
+
+/* Find a mapped window by its opaque identifier. Returns NULL if absent. */
+struct vt_window_t *vt_find_window(const struct vt_state_t *state,
+                                   const char              *identifier);
+
+/* Return the identifier shared by shells, observers and the foreign toplevel
+ * list. Valid until window_closed returns. Older servers may return NULL. */
+const char *vt_window_get_identifier(const struct vt_window_t *window);
+
+/* Return the last reported title, or NULL if metadata was not subscribed.
+ * The string remains valid until metadata changes or the window closes. */
+const char *vt_window_get_title(const struct vt_window_t *window);
+
+/* Return the last reported application ID, with the same lifetime as the title.
+ */
+const char *vt_window_get_app_id(const struct vt_window_t *window);
+
+/* Return the keyboard-focused window, or NULL if none has focus. */
+struct vt_window_t *vt_get_focused_window(const struct vt_state_t *state);
+
+/* Return the window with pointer focus, or NULL if none has focus. */
+struct vt_window_t *vt_get_pointer_window(const struct vt_state_t *state);
+
+/* Return the next window in focus history, newest first.
+ * Pass NULL to start, then pass the previous result to continue. Minimized
+ * windows are included. Returns NULL at the end of the history. */
+struct vt_window_t *vt_get_recent_window(const struct vt_state_t  *state,
+                                         const struct vt_window_t *after);
+
+/* Return the last reported position and size of the window. */
+struct vt_geometry_t vt_window_get_geometry(const struct vt_window_t *window);
+
+/* Return the last reported window mode. */
+enum vt_window_mode_t vt_window_get_mode(const struct vt_window_t *window);
+
+/* Return whether the window is minimized. */
+bool vt_window_is_minimized(const struct vt_window_t *window);
+
+/* Stage a keyboard focus change for the next commit. Pass NULL to clear focus.
+ * All window control calls require the shell role. Read-only calls fail with
+ * EPERM and send no request. */
+bool vt_focus(struct vt_state_t *state, struct vt_window_t *window);
+
+/* Stage a raise of the window and its transient family. */
+bool vt_window_raise(struct vt_window_t *window);
+
+/* Ask the application to close the window on the next commit. */
+bool vt_window_close(struct vt_window_t *window);
+
+/* Stage a new top-left position in global logical pixels. */
+bool vt_window_set_position(struct vt_window_t *window, int32_t x, int32_t y);
+
+/* Request a positive width and height in logical pixels on the next commit. */
+bool vt_window_set_size(struct vt_window_t *window, int32_t width,
+                        int32_t height);
+
+/* Stage a window mode change. Pass NULL for the primary output. */
+bool vt_window_set_mode(struct vt_window_t *window, enum vt_window_mode_t mode,
+                        struct wl_output *output);
+
+/* Stage a minimize or restore request without changing the window mode. */
+bool vt_window_set_minimized(struct vt_window_t *window, bool minimized);
+
+/* Stage an interactive move or resize.
+ * Use a press or interaction request serial while the button is held.
+ * Pass zero edges to move the window. */
+bool vt_window_begin_interaction(struct vt_window_t *window, uint32_t serial,
+                                 uint32_t edges);
+
+/* Identify a binding press, release, or cancellation.
+ * Only pointer bindings can be cancelled. */
+enum vt_binding_event_t {
+  VT_BINDING_PRESSED,
+  VT_BINDING_RELEASED,
+  VT_BINDING_CANCELLED,
+};
+
+/* Describe a pointer binding event. */
+struct vt_pointer_event_t {
+  /* Identify the window under the pointer, or NULL over empty space. */
+  struct vt_window_t *window;
+
+  uint32_t serial;
+  /* Carries the timestamp in milliseconds*/
+  uint32_t time;
+  /* Carries the current modifiers */
+  uint32_t modifiers;
+
+  /* Locate the pointer in global logical pixels. */
+  double x, y;
+};
+
+/* Handle a keybinding press or release. */
+typedef void (*vt_key_fn_t)(enum vt_binding_event_t event, void *data);
+
+/* Handle a pointer binding event. Pointer data is valid only during the
+ * callback. */
+typedef void (*vt_pointer_fn_t)(enum vt_binding_event_t          event,
+                                const struct vt_pointer_event_t *pointer,
+                                void                            *data);
+
+/* Register a global keybinding using an XKB keysym and an exact modifier mask.
+ * Keyboard and pointer bindings require the shell role.
+ * Takes effect immediately. Returns NULL and sets errno on failure. */
+struct vt_binding_t *vt_bind_key(struct vt_state_t *state, uint32_t keysym,
+                                 uint32_t modifiers, vt_key_fn_t callback,
+                                 void *data);
+
+/* Register a pointer binding using a Linux input button code and modifier mask.
+ * Takes effect on the next commit. A cancelled event has no pointer data.
+ * Returns NULL and sets errno on failure. */
+struct vt_binding_t *vt_bind_pointer(struct vt_state_t *state, uint32_t button,
+                                     uint32_t        modifiers,
+                                     vt_pointer_fn_t callback, void *data);
+
+/* Unregister a binding.
+ * Safe inside its callback. vt_state_fini() frees remaining bindings. */
+void vt_binding_destroy(struct vt_binding_t *binding);

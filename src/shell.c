@@ -1,0 +1,1124 @@
+/*
+ * Copyright (c) 2026 Luca Machiedo
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include "internal.h"
+#include "vt-keybinds-v1-client-protocol.h"
+#include "vt-shell-v1-client-protocol.h"
+#include "vt-window-list-v1-client-protocol.h"
+#include <errno.h>
+#include <linux/input-event-codes.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+
+struct vt_session_t {
+  struct vt_shell_v1       *proxy;
+  struct vt_window_list_v1 *observer;
+  struct wl_registry       *registry;
+  struct wl_callback       *discovery;
+  bool                      read_only;
+  struct vt_keybinds_v1    *keybinds;
+  struct vt_listener_t      listener;
+  void                     *data;
+  struct wl_list            windows, history, bindings;
+  struct vt_window_t       *focused, *pointer;
+  uint32_t                  serial;
+  bool                      pending;
+  int                       error;
+};
+
+struct vt_window_t {
+  struct vt_session_t       *shell;
+  struct vt_shell_window_v1 *proxy;
+  struct vt_window_info_v1  *info;
+  char                      *identifier, *title, *app_id;
+  struct wl_list             link, history;
+  struct vt_geometry_t       geometry;
+  enum vt_window_mode_t      mode;
+  bool                       minimized, announced;
+};
+
+struct vt_binding_t {
+  struct wl_list                      link;
+  struct vt_keybind_v1               *key;
+  struct vt_shell_pointer_binding_v1 *pointer;
+  uint32_t                            code, modifiers;
+  vt_key_fn_t                         key_fn;
+  vt_pointer_fn_t                     pointer_fn;
+  void                               *data;
+};
+
+static void                _discovered(void *data, struct wl_callback *callback,
+                                       uint32_t serial);
+static struct vt_window_t *_create_window(struct vt_session_t *shell);
+static void                _announce(struct vt_window_t *window);
+static void _set_metadata(struct vt_window_t *window, const char *app_id,
+                          const char *title);
+static void _set_focus(struct vt_session_t *shell, struct vt_window_t *window);
+static void _identifier(void *data, struct vt_shell_window_v1 *proxy,
+                        const char *identifier);
+static void _metadata(void *data, struct vt_shell_window_v1 *proxy,
+                      const char *app_id, const char *title);
+static void _observed_window(void *data, struct vt_window_list_v1 *list,
+                             struct vt_window_info_v1 *info,
+                             const char               *identifier);
+static void _observed_focus(void *data, struct vt_window_list_v1 *list,
+                            struct vt_window_info_v1 *info);
+static void _observed_done(void *data, struct vt_window_list_v1 *list);
+static void _observed_metadata(void *data, struct vt_window_info_v1 *info,
+                               const char *app_id, const char *title);
+static void _observed_geometry(void *data, struct vt_window_info_v1 *info,
+                               int32_t x, int32_t y, int32_t width,
+                               int32_t height);
+static void _observed_state(void *data, struct vt_window_info_v1 *info,
+                            uint32_t mode, uint32_t minimized);
+static void _observed_ready(void *data, struct vt_window_info_v1 *info);
+static void _observed_closed(void *data, struct vt_window_info_v1 *info);
+static bool _can_control(const struct vt_session_t *shell);
+static int  _flush(struct vt_state_t *state);
+static int  _dispatch_pending(struct vt_state_t *state);
+static void _global(void *data, struct wl_registry *registry, uint32_t name,
+                    const char *interface, uint32_t version);
+static void _global_remove(void *data, struct wl_registry *registry,
+                           uint32_t name);
+static void _window(void *data, struct vt_shell_v1 *proxy,
+                    struct vt_shell_window_v1 *handle);
+static void _focused(void *data, struct vt_shell_v1 *proxy,
+                     struct vt_shell_window_v1 *handle);
+static void _pointer_focus(void *data, struct vt_shell_v1 *proxy,
+                           struct vt_shell_window_v1 *handle);
+static void _done(void *data, struct vt_shell_v1 *proxy, uint32_t serial);
+static void _geometry(void *data, struct vt_shell_window_v1 *proxy, int32_t x,
+                      int32_t y, int32_t width, int32_t height);
+static void _state(void *data, struct vt_shell_window_v1 *proxy, uint32_t mode,
+                   uint32_t minimized);
+static void _button(void *data, struct vt_shell_window_v1 *proxy,
+                    uint32_t serial, uint32_t button, uint32_t pressed);
+static void _interaction_requested(void *data, struct vt_shell_window_v1 *proxy,
+                                   uint32_t serial, uint32_t edges);
+static void _interaction_finished(void *data, struct vt_shell_window_v1 *proxy);
+static void _mode_requested(void *data, struct vt_shell_window_v1 *proxy,
+                            uint32_t mode, struct wl_output *output);
+static void _minimize_requested(void *data, struct vt_shell_window_v1 *proxy);
+static void _activate_requested(void *data, struct vt_shell_window_v1 *proxy);
+static void _window_destroy(struct vt_window_t *window);
+static void _closed(void *data, struct vt_shell_window_v1 *proxy);
+static struct vt_binding_t *_binding_create(struct vt_state_t *state,
+                                            uint32_t code, uint32_t modifiers,
+                                            bool pointer, void *data);
+static void _key_pressed(void *data, struct vt_keybind_v1 *proxy);
+static void _key_released(void *data, struct vt_keybind_v1 *proxy);
+static void _pointer_event(struct vt_binding_t    *binding,
+                           enum vt_binding_event_t event, uint32_t serial,
+                           uint32_t time, struct vt_shell_window_v1 *window,
+                           wl_fixed_t x, wl_fixed_t y, uint32_t modifiers);
+static void _pointer_pressed(void                               *data,
+                             struct vt_shell_pointer_binding_v1 *proxy,
+                             uint32_t serial, uint32_t time,
+                             struct vt_shell_window_v1 *window, wl_fixed_t x,
+                             wl_fixed_t y, uint32_t modifiers);
+static void _pointer_released(void                               *data,
+                              struct vt_shell_pointer_binding_v1 *proxy,
+                              uint32_t serial, uint32_t time,
+                              struct vt_shell_window_v1 *window, wl_fixed_t x,
+                              wl_fixed_t y, uint32_t modifiers);
+static void _pointer_cancelled(void                               *data,
+                               struct vt_shell_pointer_binding_v1 *proxy);
+
+static const struct wl_callback_listener discovery_listener = {
+    .done = _discovered,
+};
+
+static const struct vt_window_list_v1_listener observer_listener = {
+    .window = _observed_window,
+    .focused = _observed_focus,
+    .done = _observed_done,
+};
+
+static const struct vt_window_info_v1_listener info_listener = {
+    .metadata = _observed_metadata,
+    .geometry = _observed_geometry,
+    .state = _observed_state,
+    .ready = _observed_ready,
+    .closed = _observed_closed,
+};
+
+static const struct wl_registry_listener registry_listener = {
+    .global = _global,
+    .global_remove = _global_remove,
+};
+
+static const struct vt_shell_v1_listener shell_listener = {
+    .window = _window,
+    .focused = _focused,
+    .pointer_focus = _pointer_focus,
+    .done = _done,
+};
+
+static const struct vt_shell_window_v1_listener window_listener = {
+    .identifier = _identifier,
+    .metadata = _metadata,
+    .geometry = _geometry,
+    .state = _state,
+    .button = _button,
+    .interaction_requested = _interaction_requested,
+    .interaction_finished = _interaction_finished,
+    .mode_requested = _mode_requested,
+    .minimize_requested = _minimize_requested,
+    .activate_requested = _activate_requested,
+    .closed = _closed,
+};
+
+static const struct vt_keybind_v1_listener key_listener = {
+    .pressed = _key_pressed,
+    .released = _key_released,
+};
+
+static const struct vt_shell_pointer_binding_v1_listener pointer_listener = {
+    .pressed = _pointer_pressed,
+    .released = _pointer_released,
+    .cancelled = _pointer_cancelled,
+};
+
+static void _discovered(void *data, struct wl_callback *callback,
+                        uint32_t serial) {
+  (void)serial;
+  struct vt_session_t *shell = data;
+  wl_callback_destroy(callback);
+  shell->discovery = NULL;
+  wl_registry_destroy(shell->registry);
+  shell->registry = NULL;
+  if (!shell->observer && !shell->error)
+    shell->error = ENOTSUP;
+}
+
+static struct vt_window_t *_create_window(struct vt_session_t *shell) {
+  struct vt_window_t *window = calloc(1, sizeof(*window));
+  if (!window) {
+    shell->error = ENOMEM;
+    return NULL;
+  }
+
+  window->shell = shell;
+  wl_list_init(&window->history);
+  wl_list_insert(shell->windows.prev, &window->link);
+  return window;
+}
+
+static void _announce(struct vt_window_t *window) {
+  struct vt_session_t *shell = window->shell;
+  window->announced = true;
+  if (shell->listener.window_added)
+    shell->listener.window_added(window, shell->data);
+}
+
+static void _set_metadata(struct vt_window_t *window, const char *app_id,
+                          const char *title) {
+  struct vt_session_t *shell = window->shell;
+  char                *new_id = strdup(app_id);
+  char                *new_title = strdup(title);
+  if (!new_id || !new_title) {
+    free(new_id);
+    free(new_title);
+    shell->error = ENOMEM;
+    return;
+  }
+
+  free(window->app_id);
+  free(window->title);
+  window->app_id = new_id;
+  window->title = new_title;
+  if (window->announced && shell->listener.metadata_changed)
+    shell->listener.metadata_changed(window, shell->data);
+}
+
+static void _set_focus(struct vt_session_t *shell, struct vt_window_t *window) {
+  shell->focused = window;
+  if (window) {
+    wl_list_remove(&window->history);
+    wl_list_insert(&shell->history, &window->history);
+  }
+
+  if (shell->listener.focus_changed)
+    shell->listener.focus_changed(window, shell->data);
+}
+
+static void _identifier(void *data, struct vt_shell_window_v1 *proxy,
+                        const char *identifier) {
+  (void)proxy;
+  struct vt_window_t *window = data;
+  window->identifier = strdup(identifier);
+  if (!window->identifier)
+    window->shell->error = ENOMEM;
+}
+
+static void _metadata(void *data, struct vt_shell_window_v1 *proxy,
+                      const char *app_id, const char *title) {
+  (void)proxy;
+  _set_metadata(data, app_id, title);
+}
+
+static void _observed_window(void *data, struct vt_window_list_v1 *list,
+                             struct vt_window_info_v1 *info,
+                             const char               *identifier) {
+  (void)list;
+  struct vt_session_t *shell = data;
+  struct vt_window_t  *window = _create_window(shell);
+  if (!window) {
+    vt_window_info_v1_destroy(info);
+    return;
+  }
+
+  window->info = info;
+  window->identifier = strdup(identifier);
+  if (!window->identifier)
+    shell->error = ENOMEM;
+
+  vt_window_info_v1_add_listener(info, &info_listener, window);
+}
+
+static void _observed_focus(void *data, struct vt_window_list_v1 *list,
+                            struct vt_window_info_v1 *info) {
+  (void)list;
+  _set_focus(data, info ? vt_window_info_v1_get_user_data(info) : NULL);
+}
+
+static void _observed_done(void *data, struct vt_window_list_v1 *list) {
+  (void)list;
+  _done(data, NULL, 0);
+}
+
+static void _observed_metadata(void *data, struct vt_window_info_v1 *info,
+                               const char *app_id, const char *title) {
+  (void)info;
+  _set_metadata(data, app_id, title);
+}
+
+static void _observed_geometry(void *data, struct vt_window_info_v1 *info,
+                               int32_t x, int32_t y, int32_t width,
+                               int32_t height) {
+  (void)info;
+  _geometry(data, NULL, x, y, width, height);
+}
+
+static void _observed_state(void *data, struct vt_window_info_v1 *info,
+                            uint32_t mode, uint32_t minimized) {
+  (void)info;
+  _state(data, NULL, mode, minimized);
+}
+
+static void _observed_ready(void *data, struct vt_window_info_v1 *info) {
+  (void)info;
+  _announce(data);
+}
+
+static void _observed_closed(void *data, struct vt_window_info_v1 *info) {
+  (void)info;
+  _closed(data, NULL);
+}
+
+static bool _can_control(const struct vt_session_t *shell) {
+  if (!shell || !shell->proxy) {
+    errno = shell && shell->read_only ? EPERM : EINVAL;
+    return false;
+  }
+
+  return true;
+}
+
+static int _flush(struct vt_state_t *state) {
+  if (wl_display_flush(state->display) >= 0) {
+    state->blocked = false;
+    return 0;
+  }
+
+  if (errno != EAGAIN)
+    return -1;
+
+  state->blocked = true;
+  return 0;
+}
+
+static int _dispatch_pending(struct vt_state_t *state) {
+  int result = wl_display_dispatch_pending(state->display);
+  if (state->session && state->session->error) {
+    errno = state->session->error;
+    return -1;
+  }
+
+  return result;
+}
+
+static void _global(void *data, struct wl_registry *registry, uint32_t name,
+                    const char *interface, uint32_t version) {
+  struct vt_session_t *shell = data;
+  if (shell->read_only) {
+    if (strcmp(interface, vt_window_list_v1_interface.name) || shell->observer)
+      return;
+
+    shell->observer =
+        wl_registry_bind(registry, name, &vt_window_list_v1_interface, 1);
+    if (!shell->observer) {
+      shell->error = ENOMEM;
+      return;
+    }
+
+    uint32_t events = shell->listener.events;
+    if (shell->listener.metadata_changed)
+      events |= VT_EVENT_METADATA;
+
+    if (shell->listener.geometry_changed)
+      events |= VT_EVENT_GEOMETRY;
+
+    if (shell->listener.state_changed)
+      events |= VT_EVENT_STATE;
+
+    if (shell->listener.focus_changed)
+      events |= VT_EVENT_FOCUS;
+
+    vt_window_list_v1_add_listener(shell->observer, &observer_listener, shell);
+    vt_window_list_v1_subscribe(shell->observer, events);
+    return;
+  }
+
+  if (!strcmp(interface, vt_shell_v1_interface.name) && !shell->proxy) {
+    shell->proxy = wl_registry_bind(registry, name, &vt_shell_v1_interface,
+                                    version < 2 ? version : 2);
+    if (shell->proxy)
+      vt_shell_v1_add_listener(shell->proxy, &shell_listener, shell);
+    else
+      shell->error = ENOMEM;
+  } else if (!strcmp(interface, vt_keybinds_v1_interface.name) &&
+             !shell->keybinds) {
+    shell->keybinds =
+        wl_registry_bind(registry, name, &vt_keybinds_v1_interface, 1);
+    if (!shell->keybinds)
+      shell->error = ENOMEM;
+  }
+}
+
+static void _global_remove(void *data, struct wl_registry *registry,
+                           uint32_t name) {
+  (void)data;
+  (void)registry;
+  (void)name;
+}
+
+static void _window(void *data, struct vt_shell_v1 *proxy,
+                    struct vt_shell_window_v1 *handle) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  struct vt_window_t  *window = _create_window(shell);
+  if (!window) {
+    vt_shell_window_v1_destroy(handle);
+    return;
+  }
+
+  window->proxy = handle;
+  vt_shell_window_v1_add_listener(handle, &window_listener, window);
+}
+
+static void _focused(void *data, struct vt_shell_v1 *proxy,
+                     struct vt_shell_window_v1 *handle) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  struct vt_window_t  *window =
+      handle ? vt_shell_window_v1_get_user_data(handle) : NULL;
+  _set_focus(shell, window);
+}
+
+static void _pointer_focus(void *data, struct vt_shell_v1 *proxy,
+                           struct vt_shell_window_v1 *handle) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  shell->pointer = handle ? vt_shell_window_v1_get_user_data(handle) : NULL;
+  if (shell->listener.pointer_focus_changed)
+    shell->listener.pointer_focus_changed(shell->pointer, shell->data);
+}
+
+static void _done(void *data, struct vt_shell_v1 *proxy, uint32_t serial) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  if (serial == shell->serial)
+    shell->pending = false;
+
+  if (shell->listener.done)
+    shell->listener.done(serial, shell->data);
+}
+
+static void _geometry(void *data, struct vt_shell_window_v1 *proxy, int32_t x,
+                      int32_t y, int32_t width, int32_t height) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  window->geometry = (struct vt_geometry_t){x, y, width, height};
+  if (window->announced && shell->listener.geometry_changed)
+    shell->listener.geometry_changed(window, shell->data);
+}
+
+static void _state(void *data, struct vt_shell_window_v1 *proxy, uint32_t mode,
+                   uint32_t minimized) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  window->mode = mode;
+  window->minimized = minimized != 0;
+  /* the first state follows the initial geometry, so the shell gets both */
+  if (!window->announced) {
+    if (window->proxy)
+      _announce(window);
+
+    return;
+  }
+
+  if (shell->listener.state_changed)
+    shell->listener.state_changed(window, shell->data);
+}
+
+static void _button(void *data, struct vt_shell_window_v1 *proxy,
+                    uint32_t serial, uint32_t button, uint32_t pressed) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  if (shell->listener.button)
+    shell->listener.button(window, serial, button, pressed != 0, shell->data);
+}
+
+static void _interaction_requested(void *data, struct vt_shell_window_v1 *proxy,
+                                   uint32_t serial, uint32_t edges) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  if (shell->listener.interaction_requested)
+    shell->listener.interaction_requested(window, serial, edges, shell->data);
+}
+
+static void _interaction_finished(void                      *data,
+                                  struct vt_shell_window_v1 *proxy) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  if (shell->listener.interaction_finished)
+    shell->listener.interaction_finished(window, shell->data);
+}
+
+static void _mode_requested(void *data, struct vt_shell_window_v1 *proxy,
+                            uint32_t mode, struct wl_output *output) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  if (shell->listener.mode_requested)
+    shell->listener.mode_requested(window, mode, output, shell->data);
+}
+
+static void _minimize_requested(void *data, struct vt_shell_window_v1 *proxy) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  if (shell->listener.minimize_requested)
+    shell->listener.minimize_requested(window, shell->data);
+}
+
+static void _activate_requested(void *data, struct vt_shell_window_v1 *proxy) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  if (shell->listener.activate_requested)
+    shell->listener.activate_requested(window, shell->data);
+}
+
+static void _window_destroy(struct vt_window_t *window) {
+  wl_list_remove(&window->link);
+  wl_list_remove(&window->history);
+  if (window->proxy)
+    vt_shell_window_v1_destroy(window->proxy);
+
+  if (window->info)
+    vt_window_info_v1_destroy(window->info);
+
+  free(window->identifier);
+  free(window->app_id);
+  free(window->title);
+  free(window);
+}
+
+static void _closed(void *data, struct vt_shell_window_v1 *proxy) {
+  (void)proxy;
+  struct vt_window_t  *window = data;
+  struct vt_session_t *shell = window->shell;
+  wl_list_remove(&window->history);
+  wl_list_init(&window->history);
+  if (shell->focused == window)
+    shell->focused = NULL;
+
+  if (shell->pointer == window)
+    shell->pointer = NULL;
+
+  if (window->announced && shell->listener.window_closed) {
+    window->announced = false;
+    shell->listener.window_closed(window, shell->data);
+  }
+
+  _window_destroy(window);
+}
+
+static struct vt_binding_t *_binding_create(struct vt_state_t *state,
+                                            uint32_t code, uint32_t modifiers,
+                                            bool pointer, void *data) {
+  const uint32_t supported =
+      VT_MOD_SHIFT | VT_MOD_CTRL | VT_MOD_ALT | VT_MOD_SUPER;
+  if (!state) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  if (!_can_control(state->session))
+    return NULL;
+
+  if (!code || (modifiers & ~supported) ||
+      (pointer && (code < BTN_MISC || code >= KEY_CNT))) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  struct vt_session_t *shell = state->session;
+  struct vt_binding_t *binding;
+  wl_list_for_each(binding, &shell->bindings, link) {
+    if ((binding->pointer != NULL) == pointer && binding->code == code &&
+        binding->modifiers == modifiers) {
+      errno = EEXIST;
+      return NULL;
+    }
+  }
+
+  binding = calloc(1, sizeof(*binding));
+  if (!binding)
+    return NULL;
+
+  binding->code = code;
+  binding->modifiers = modifiers;
+  binding->data = data;
+  wl_list_insert(&shell->bindings, &binding->link);
+  return binding;
+}
+
+static void _key_pressed(void *data, struct vt_keybind_v1 *proxy) {
+  (void)proxy;
+  struct vt_binding_t *binding = data;
+  binding->key_fn(VT_BINDING_PRESSED, binding->data);
+}
+
+static void _key_released(void *data, struct vt_keybind_v1 *proxy) {
+  (void)proxy;
+  struct vt_binding_t *binding = data;
+  binding->key_fn(VT_BINDING_RELEASED, binding->data);
+}
+
+static void _pointer_event(struct vt_binding_t    *binding,
+                           enum vt_binding_event_t event, uint32_t serial,
+                           uint32_t time, struct vt_shell_window_v1 *window,
+                           wl_fixed_t x, wl_fixed_t y, uint32_t modifiers) {
+  struct vt_pointer_event_t pointer = {
+      .window = window ? vt_shell_window_v1_get_user_data(window) : NULL,
+      .serial = serial,
+      .time = time,
+      .modifiers = modifiers,
+      .x = wl_fixed_to_double(x),
+      .y = wl_fixed_to_double(y),
+  };
+  binding->pointer_fn(event, &pointer, binding->data);
+}
+
+static void _pointer_pressed(void                               *data,
+                             struct vt_shell_pointer_binding_v1 *proxy,
+                             uint32_t serial, uint32_t time,
+                             struct vt_shell_window_v1 *window, wl_fixed_t x,
+                             wl_fixed_t y, uint32_t modifiers) {
+  (void)proxy;
+  _pointer_event(data, VT_BINDING_PRESSED, serial, time, window, x, y,
+                 modifiers);
+}
+
+static void _pointer_released(void                               *data,
+                              struct vt_shell_pointer_binding_v1 *proxy,
+                              uint32_t serial, uint32_t time,
+                              struct vt_shell_window_v1 *window, wl_fixed_t x,
+                              wl_fixed_t y, uint32_t modifiers) {
+  (void)proxy;
+  _pointer_event(data, VT_BINDING_RELEASED, serial, time, window, x, y,
+                 modifiers);
+}
+
+static void _pointer_cancelled(void                               *data,
+                               struct vt_shell_pointer_binding_v1 *proxy) {
+  (void)proxy;
+  struct vt_binding_t *binding = data;
+  binding->pointer_fn(VT_BINDING_CANCELLED, NULL, binding->data);
+}
+
+bool vt_set_listener(struct vt_state_t          *state,
+                     const struct vt_listener_t *listener, void *data) {
+  if (!state || !listener || state->session ||
+      (listener->events & ~VT_EVENT_ALL)) {
+    errno = state && state->session ? EALREADY : EINVAL;
+    return false;
+  }
+
+  struct vt_session_t *shell = calloc(1, sizeof(*shell));
+  if (!shell)
+    return false;
+
+  shell->read_only = !state->server;
+  shell->listener = *listener;
+  shell->data = data;
+  wl_list_init(&shell->windows);
+  wl_list_init(&shell->history);
+  wl_list_init(&shell->bindings);
+  state->session = shell;
+
+  struct wl_registry *registry = wl_display_get_registry(state->display);
+  if (!registry) {
+    vt_session_finish(state);
+    errno = ENOMEM;
+    return false;
+  }
+
+  wl_registry_add_listener(registry, &registry_listener, shell);
+  if (shell->read_only) {
+    shell->registry = registry;
+    shell->discovery = wl_display_sync(state->display);
+    if (!shell->discovery) {
+      vt_session_finish(state);
+      errno = ENOMEM;
+      return false;
+    }
+
+    wl_callback_add_listener(shell->discovery, &discovery_listener, shell);
+    if (_flush(state) < 0) {
+      int error = errno;
+      vt_session_finish(state);
+      errno = error;
+      return false;
+    }
+
+    return true;
+  }
+
+  int result = wl_display_roundtrip(state->display);
+  int error = errno;
+  wl_registry_destroy(registry);
+  if (result < 0 || !shell->proxy || shell->error) {
+    if (result >= 0)
+      error = shell->error ? shell->error : ENOTSUP;
+
+    vt_session_finish(state);
+    errno = error;
+    return false;
+  }
+
+  return true;
+}
+
+void vt_session_finish(struct vt_state_t *state) {
+  struct vt_session_t *shell = state->session;
+  if (!shell)
+    return;
+
+  struct vt_binding_t *binding, *next_binding;
+  wl_list_for_each_safe(binding, next_binding, &shell->bindings, link) {
+    vt_binding_destroy(binding);
+  }
+
+  struct vt_window_t *window, *next_window;
+  wl_list_for_each_safe(window, next_window, &shell->windows, link) {
+    _window_destroy(window);
+  }
+
+  if (shell->discovery)
+    wl_callback_destroy(shell->discovery);
+
+  if (shell->registry)
+    wl_registry_destroy(shell->registry);
+
+  if (shell->observer)
+    vt_window_list_v1_destroy(shell->observer);
+
+  if (shell->keybinds)
+    vt_keybinds_v1_destroy(shell->keybinds);
+
+  if (shell->proxy)
+    vt_shell_v1_destroy(shell->proxy);
+
+  free(shell);
+  state->session = NULL;
+}
+
+int vt_get_fd(const struct vt_state_t *state) {
+  return state ? wl_display_get_fd(state->display) : -1;
+}
+
+short vt_get_poll_events(const struct vt_state_t *state) {
+  return state ? POLLIN | (state->blocked ? POLLOUT : 0) : 0;
+}
+
+int vt_poll(struct vt_state_t *state) {
+  if (!state) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  if (state->borrowed)
+    return _dispatch_pending(state);
+
+  int count = 0;
+  while (wl_display_prepare_read(state->display) < 0) {
+    if (errno != EAGAIN)
+      return -1;
+
+    int result = _dispatch_pending(state);
+    if (result < 0)
+      return -1;
+
+    count += result;
+  }
+
+  if (_flush(state) < 0) {
+    wl_display_cancel_read(state->display);
+    return -1;
+  }
+
+  struct pollfd fd = {.fd = vt_get_fd(state),
+                      .events = vt_get_poll_events(state)};
+  int           result = poll(&fd, 1, 0);
+  if (result <= 0 || !(fd.revents & (POLLIN | POLLERR | POLLHUP))) {
+    wl_display_cancel_read(state->display);
+    if (result < 0 && errno != EINTR)
+      return -1;
+
+    if (fd.revents & POLLNVAL) {
+      errno = EBADF;
+      return -1;
+    }
+
+    if (fd.revents & POLLOUT && _flush(state) < 0)
+      return -1;
+
+    return count;
+  }
+
+  if (wl_display_read_events(state->display) < 0)
+    return -1;
+
+  result = _dispatch_pending(state);
+  if (result < 0 || _flush(state) < 0)
+    return -1;
+
+  return count + result;
+}
+
+int vt_dispatch(struct vt_state_t *state) {
+  if (!state || state->borrowed) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  int result = wl_display_dispatch(state->display);
+  if (state->session && state->session->error) {
+    errno = state->session->error;
+    return -1;
+  }
+
+  return result;
+}
+
+uint32_t vt_commit(struct vt_state_t *state) {
+  if (!state) {
+    errno = EINVAL;
+    return 0;
+  }
+
+  if (!_can_control(state->session))
+    return 0;
+
+  struct vt_session_t *shell = state->session;
+  if (shell->pending) {
+    errno = EBUSY;
+    return 0;
+  }
+
+  shell->serial++;
+  if (!shell->serial)
+    shell->serial++;
+
+  shell->pending = true;
+  vt_shell_v1_commit(shell->proxy, shell->serial);
+  return shell->serial;
+}
+
+struct vt_window_t *vt_get_next_window(const struct vt_state_t  *state,
+                                       const struct vt_window_t *after) {
+  if (!state || !state->session || (after && after->shell != state->session))
+    return NULL;
+
+  struct wl_list       *head = &state->session->windows;
+  const struct wl_list *link = after ? after->link.next : head->next;
+  while (link != head) {
+    struct vt_window_t *window = wl_container_of(link, window, link);
+    if (window->announced)
+      return window;
+
+    link = link->next;
+  }
+
+  return NULL;
+}
+
+struct vt_window_t *vt_find_window(const struct vt_state_t *state,
+                                   const char              *identifier) {
+  if (!identifier)
+    return NULL;
+
+  struct vt_window_t *window = NULL;
+  while ((window = vt_get_next_window(state, window))) {
+    if (window->identifier && !strcmp(window->identifier, identifier))
+      return window;
+  }
+
+  return NULL;
+}
+
+const char *vt_window_get_identifier(const struct vt_window_t *window) {
+  return window ? window->identifier : NULL;
+}
+
+const char *vt_window_get_title(const struct vt_window_t *window) {
+  return window ? window->title : NULL;
+}
+
+const char *vt_window_get_app_id(const struct vt_window_t *window) {
+  return window ? window->app_id : NULL;
+}
+
+struct vt_window_t *vt_get_focused_window(const struct vt_state_t *state) {
+  return state && state->session ? state->session->focused : NULL;
+}
+
+struct vt_window_t *vt_get_pointer_window(const struct vt_state_t *state) {
+  return state && state->session ? state->session->pointer : NULL;
+}
+
+struct vt_window_t *vt_get_recent_window(const struct vt_state_t  *state,
+                                         const struct vt_window_t *after) {
+  if (!state || !state->session || (after && after->shell != state->session))
+    return NULL;
+
+  struct wl_list       *head = &state->session->history;
+  const struct wl_list *next = after ? after->history.next : head->next;
+  if (next == head || (after && wl_list_empty(&after->history)))
+    return NULL;
+
+  struct vt_window_t *window;
+  return wl_container_of(next, window, history);
+}
+
+struct vt_geometry_t vt_window_get_geometry(const struct vt_window_t *window) {
+  return window ? window->geometry : (struct vt_geometry_t){0};
+}
+
+enum vt_window_mode_t vt_window_get_mode(const struct vt_window_t *window) {
+  return window ? window->mode : VT_WINDOW_NORMAL;
+}
+
+bool vt_window_is_minimized(const struct vt_window_t *window) {
+  return window && window->minimized;
+}
+
+bool vt_focus(struct vt_state_t *state, struct vt_window_t *window) {
+  if (!state) {
+    errno = EINVAL;
+    return false;
+  }
+
+  if (!_can_control(state->session))
+    return false;
+
+  if (window && window->shell != state->session) {
+    errno = EINVAL;
+    return false;
+  }
+
+  vt_shell_v1_focus(state->session->proxy, window ? window->proxy : NULL);
+  return true;
+}
+
+bool vt_window_raise(struct vt_window_t *window) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  vt_shell_window_v1_raise(window->proxy);
+  return true;
+}
+
+bool vt_window_close(struct vt_window_t *window) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  vt_shell_window_v1_close(window->proxy);
+  return true;
+}
+
+bool vt_window_set_position(struct vt_window_t *window, int32_t x, int32_t y) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  vt_shell_window_v1_set_position(window->proxy, x, y);
+  return true;
+}
+
+bool vt_window_set_size(struct vt_window_t *window, int32_t width,
+                        int32_t height) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  if (width <= 0 || height <= 0) {
+    errno = EINVAL;
+    return false;
+  }
+
+  vt_shell_window_v1_set_size(window->proxy, width, height);
+  return true;
+}
+
+bool vt_window_set_mode(struct vt_window_t *window, enum vt_window_mode_t mode,
+                        struct wl_output *output) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  if (mode < VT_WINDOW_NORMAL || mode > VT_WINDOW_FULLSCREEN) {
+    errno = EINVAL;
+    return false;
+  }
+
+  vt_shell_window_v1_set_mode(window->proxy, mode, output);
+  return true;
+}
+
+bool vt_window_set_minimized(struct vt_window_t *window, bool minimized) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  vt_shell_window_v1_set_minimized(window->proxy, minimized);
+  return true;
+}
+
+bool vt_window_begin_interaction(struct vt_window_t *window, uint32_t serial,
+                                 uint32_t edges) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  if (edges > 15 || (edges & 3) == 3 || (edges & 12) == 12) {
+    errno = EINVAL;
+    return false;
+  }
+
+  vt_shell_window_v1_begin_interaction(window->proxy, serial, edges);
+  return true;
+}
+
+struct vt_binding_t *vt_bind_key(struct vt_state_t *state, uint32_t keysym,
+                                 uint32_t modifiers, vt_key_fn_t callback,
+                                 void *data) {
+  if (!state || !callback) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  if (!_can_control(state->session))
+    return NULL;
+
+  if (!state->session->keybinds) {
+    errno = ENOTSUP;
+    return NULL;
+  }
+
+  struct vt_binding_t *binding = _binding_create(
+      state, xkb_keysym_to_lower(keysym), modifiers, false, data);
+  if (!binding)
+    return NULL;
+
+  binding->key_fn = callback;
+  binding->key =
+      vt_keybinds_v1_bind(state->session->keybinds, keysym, modifiers);
+  if (!binding->key) {
+    vt_binding_destroy(binding);
+    errno = ENOMEM;
+    return NULL;
+  }
+
+  vt_keybind_v1_add_listener(binding->key, &key_listener, binding);
+  return binding;
+}
+
+struct vt_binding_t *vt_bind_pointer(struct vt_state_t *state, uint32_t button,
+                                     uint32_t        modifiers,
+                                     vt_pointer_fn_t callback, void *data) {
+  if (!callback) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  struct vt_binding_t *binding =
+      _binding_create(state, button, modifiers, true, data);
+  if (!binding)
+    return NULL;
+
+  binding->pointer_fn = callback;
+  binding->pointer =
+      vt_shell_v1_get_pointer_binding(state->session->proxy, button, modifiers);
+  if (!binding->pointer) {
+    vt_binding_destroy(binding);
+    errno = ENOMEM;
+    return NULL;
+  }
+
+  vt_shell_pointer_binding_v1_add_listener(binding->pointer, &pointer_listener,
+                                           binding);
+  return binding;
+}
+
+void vt_binding_destroy(struct vt_binding_t *binding) {
+  if (!binding)
+    return;
+
+  if (binding->key)
+    vt_keybind_v1_destroy(binding->key);
+
+  if (binding->pointer)
+    vt_shell_pointer_binding_v1_destroy(binding->pointer);
+
+  wl_list_remove(&binding->link);
+  free(binding);
+}
