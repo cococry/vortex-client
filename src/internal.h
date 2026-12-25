@@ -65,7 +65,9 @@ struct vt_output_t {
   struct wl_surface *surface;
   struct wl_list link;
   struct vt_geometry_t geometry;
-  uint32_t width, height;
+  uint32_t width, height, damage_serial;
+  struct wl_array damage;
+  bool tracking;
 };
 
 struct vt_window_t {

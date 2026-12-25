@@ -23,6 +23,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct wl_display;
@@ -192,6 +193,13 @@ struct vt_listener_t {
    * A closed surface is removed from iteration before this callback. */
   void (*surface_changed)(struct vt_window_t *window, struct vt_surface_t *surface,
                           bool closed, void *data);
+
+  /* Track visible desktop damage on custom outputs. Receives output pixel
+   * rectangles after the relevant surface updates. The array is borrowed
+   * for this callback. Present the frame to acknowledge the batch. */
+  void (*output_damage)(struct vt_output_t *output, uint32_t serial,
+                        const struct vt_geometry_t *rects, size_t count,
+                        void *data);
 };
 
 /* Subscribe to window events and copy the listener.
@@ -274,12 +282,39 @@ void vt_output_get_size(const struct vt_output_t *output, uint32_t *width,
  * A non-null buffer takes over the output on wl_surface.commit. */
 struct wl_surface *vt_output_get_surface(struct vt_output_t *output);
 
-/* Attach and commit a complete frame. Pass NULL to restore built-in composition.
+/* Present a frame and acknowledge the latest damage batch.
+ * Uses the batch's rectangles when tracking damage, otherwise damages the
+ * entire output. Pass NULL to restore built-in composition.
  * The caller owns the buffer and handles wl_buffer.release. */
 bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer);
 
+/* Add a shell-owned region to the next damage batch in output pixels.
+ * Requires an output_damage listener and an active custom output. */
+bool vt_output_damage(struct vt_output_t *output, struct vt_geometry_t rect);
+
+/* Present a frame with explicit output pixel damage and a batch serial.
+ * Use the serial from the frame you drew, or zero to leave a batch pending.
+ * Pass NULL for rects to damage the whole output. */
+bool vt_output_present_damage(struct vt_output_t *output, struct wl_buffer *buffer,
+                              uint32_t serial, const struct vt_geometry_t *rects,
+                              size_t count);
+
+/* Acknowledge a batch on the next output surface commit.
+ * Use this before swapping a graphics surface instead of vt_output_present(). */
+bool vt_output_ack_damage(struct vt_output_t *output, uint32_t serial);
+
 /* Request one output_frame callback. Multiple pending requests coalesce. */
 bool vt_output_request_frame(struct vt_output_t *output);
+
+/* Stage decoration padding and backdrop blur radius in logical pixels.
+ * Set unfiltered for live previews or custom visibility. This disables
+ * occlusion for the window tree and uses full damage without a projection. */
+bool vt_window_set_effects(struct vt_window_t *window, uint32_t padding,
+                           uint32_t blur_radius, bool unfiltered);
+
+/* Stage projected bounds in global logical pixels for a custom window tree.
+ * Pass an empty rectangle to restore ordinary placement and damage. */
+bool vt_window_set_projection(struct vt_window_t *window, struct vt_geometry_t bounds);
 
 /* Associate local data with a window for its lifetime. The caller owns it. */
 void vt_window_set_data(struct vt_window_t *window, void *data);
