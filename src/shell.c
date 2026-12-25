@@ -1357,8 +1357,7 @@ bool vt_output_present_damage(struct vt_output_t *output, struct wl_buffer *buff
   return true;
 }
 
-bool vt_window_set_effects(struct vt_window_t *window, uint32_t padding,
-                           uint32_t blur_radius, bool unfiltered) {
+bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags) {
   if (!_can_control(window ? window->shell : NULL))
     return false;
 
@@ -1367,7 +1366,12 @@ bool vt_window_set_effects(struct vt_window_t *window, uint32_t padding,
     return false;
   }
 
-  vt_shell_window_v1_set_effects(window->proxy, padding, blur_radius, unfiltered);
+  if (flags & ~(VT_OCCLUSION_NO_COVERAGE | VT_OCCLUSION_UNFILTERED)) {
+    errno = EINVAL;
+    return false;
+  }
+
+  vt_shell_window_v1_set_occlusion(window->proxy, flags);
   return true;
 }
 

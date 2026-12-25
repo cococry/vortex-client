@@ -306,11 +306,17 @@ bool vt_output_ack_damage(struct vt_output_t *output, uint32_t serial);
 /* Request one output_frame callback. Multiple pending requests coalesce. */
 bool vt_output_request_frame(struct vt_output_t *output);
 
-/* Stage decoration padding and backdrop blur radius in logical pixels.
- * Set unfiltered for live previews or custom visibility. This disables
- * occlusion for the window tree and uses full damage without a projection. */
-bool vt_window_set_effects(struct vt_window_t *window, uint32_t padding,
-                           uint32_t blur_radius, bool unfiltered);
+/* Select how a window tree participates in desktop occlusion. */
+enum vt_occlusion_t {
+  VT_OCCLUSION_NORMAL = 0,
+  VT_OCCLUSION_NO_COVERAGE = 1 << 0,
+  VT_OCCLUSION_UNFILTERED = 1 << 1,
+};
+
+/* Stage visibility overrides for the next shell commit.
+ * NO_COVERAGE keeps changes behind the tree visible. UNFILTERED also keeps
+ * the tree's own content available and damages its projection or the output. */
+bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags);
 
 /* Stage projected bounds in global logical pixels for a custom window tree.
  * Pass an empty rectangle to restore ordinary placement and damage. */
