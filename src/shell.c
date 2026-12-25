@@ -44,14 +44,25 @@ struct vt_session_t {
   struct vt_keybinds_v1    *keybinds;
   struct vt_listener_t      listener;
   void                     *data;
-  struct wl_list            windows, history, bindings;
+  struct wl_list            windows, history, bindings, outputs;
+  struct wl_compositor     *compositor;
   struct vt_window_t       *focused, *pointer;
   uint32_t                  serial;
   bool                      pending;
   int                       error;
 };
 
+struct vt_output_t {
+  struct vt_session_t *shell;
+  struct vt_shell_output_v1 *proxy;
+  struct wl_surface *surface;
+  struct wl_list link;
+  struct vt_geometry_t geometry;
+  uint32_t width, height;
+};
+
 struct vt_window_t {
+  void *data;
   struct vt_session_t       *shell;
   struct vt_shell_window_v1 *proxy;
   struct vt_window_info_v1  *info;
@@ -107,6 +118,17 @@ static void _global_remove(void *data, struct wl_registry *registry,
                            uint32_t name);
 static void _window(void *data, struct vt_shell_v1 *proxy,
                     struct vt_shell_window_v1 *handle);
+static void _output(void *data, struct vt_shell_v1 *proxy,
+                    struct vt_shell_output_v1 *handle);
+static void _configure(void *data, struct vt_shell_output_v1 *proxy,
+                       int32_t x, int32_t y, int32_t width, int32_t height,
+                       uint32_t pixel_width, uint32_t pixel_height);
+static void _frame(void *data, struct vt_shell_output_v1 *proxy, uint32_t time);
+static void _remove_output(void *data, struct vt_shell_output_v1 *proxy);
+static void _destroy_output(struct vt_output_t *output);
+static void _motion(void *data, struct vt_shell_v1 *proxy, wl_fixed_t x,
+                    wl_fixed_t y, uint32_t time);
+static void _leave(void *data, struct vt_shell_v1 *proxy);
 static void _focused(void *data, struct vt_shell_v1 *proxy,
                      struct vt_shell_window_v1 *handle);
 static void _pointer_focus(void *data, struct vt_shell_v1 *proxy,
@@ -177,6 +199,15 @@ static const struct vt_shell_v1_listener shell_listener = {
     .focused = _focused,
     .pointer_focus = _pointer_focus,
     .done = _done,
+    .output = _output,
+    .pointer_motion = _motion,
+    .pointer_leave = _leave,
+};
+
+static const struct vt_shell_output_v1_listener output_listener = {
+    .configure = _configure,
+    .frame = _frame,
+    .removed = _remove_output,
 };
 
 static const struct vt_shell_window_v1_listener window_listener = {
@@ -407,11 +438,15 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
 
   if (!strcmp(interface, vt_shell_v1_interface.name) && !shell->proxy) {
     shell->proxy = wl_registry_bind(registry, name, &vt_shell_v1_interface,
-                                    version < 2 ? version : 2);
+                                    version < 3 ? version : 3);
     if (shell->proxy)
       vt_shell_v1_add_listener(shell->proxy, &shell_listener, shell);
     else
       shell->error = ENOMEM;
+  } else if (!strcmp(interface, wl_compositor_interface.name) &&
+             !shell->compositor) {
+    shell->compositor = wl_registry_bind(registry, name, &wl_compositor_interface,
+                                         version < 4 ? version : 4);
   } else if (!strcmp(interface, vt_keybinds_v1_interface.name) &&
              !shell->keybinds) {
     shell->keybinds =
@@ -440,6 +475,79 @@ static void _window(void *data, struct vt_shell_v1 *proxy,
 
   window->proxy = handle;
   vt_shell_window_v1_add_listener(handle, &window_listener, window);
+}
+
+static void _output(void *data, struct vt_shell_v1 *proxy,
+                    struct vt_shell_output_v1 *handle) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  struct vt_output_t *output = calloc(1, sizeof(*output));
+  if (!output) {
+    vt_shell_output_v1_destroy(handle);
+    shell->error = ENOMEM;
+    return;
+  }
+
+  output->shell = shell;
+  output->proxy = handle;
+  wl_list_insert(shell->outputs.prev, &output->link);
+  vt_shell_output_v1_add_listener(handle, &output_listener, output);
+}
+
+static void _configure(void *data, struct vt_shell_output_v1 *proxy,
+                       int32_t x, int32_t y, int32_t width, int32_t height,
+                       uint32_t pixel_width, uint32_t pixel_height) {
+  (void)proxy;
+  struct vt_output_t *output = data;
+  struct vt_session_t *shell = output->shell;
+  output->geometry = (struct vt_geometry_t){x, y, width, height};
+  output->width = pixel_width;
+  output->height = pixel_height;
+  if (shell->listener.output_configured)
+    shell->listener.output_configured(output, shell->data);
+}
+
+static void _frame(void *data, struct vt_shell_output_v1 *proxy, uint32_t time) {
+  (void)proxy;
+  struct vt_output_t *output = data;
+  struct vt_session_t *shell = output->shell;
+  if (shell->listener.output_frame)
+    shell->listener.output_frame(output, time, shell->data);
+}
+
+static void _remove_output(void *data, struct vt_shell_output_v1 *proxy) {
+  (void)proxy;
+  struct vt_output_t *output = data;
+  struct vt_session_t *shell = output->shell;
+  if (shell->listener.output_removed)
+    shell->listener.output_removed(output, shell->data);
+
+  _destroy_output(output);
+}
+
+static void _destroy_output(struct vt_output_t *output) {
+  wl_list_remove(&output->link);
+  vt_shell_output_v1_destroy(output->proxy);
+  if (output->surface)
+    wl_surface_destroy(output->surface);
+
+  free(output);
+}
+
+static void _motion(void *data, struct vt_shell_v1 *proxy, wl_fixed_t x,
+                    wl_fixed_t y, uint32_t time) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  if (shell->listener.pointer_motion)
+    shell->listener.pointer_motion(wl_fixed_to_double(x), wl_fixed_to_double(y),
+                                   time, shell->data);
+}
+
+static void _leave(void *data, struct vt_shell_v1 *proxy) {
+  (void)proxy;
+  struct vt_session_t *shell = data;
+  if (shell->listener.pointer_leave)
+    shell->listener.pointer_leave(shell->data);
 }
 
 static void _focused(void *data, struct vt_shell_v1 *proxy,
@@ -698,6 +806,7 @@ bool vt_set_listener(struct vt_state_t          *state,
   wl_list_init(&shell->windows);
   wl_list_init(&shell->history);
   wl_list_init(&shell->bindings);
+  wl_list_init(&shell->outputs);
   state->session = shell;
 
   struct wl_registry *registry = wl_display_get_registry(state->display);
@@ -757,6 +866,14 @@ void vt_session_finish(struct vt_state_t *state) {
   wl_list_for_each_safe(window, next_window, &shell->windows, link) {
     _window_destroy(window);
   }
+
+  struct vt_output_t *output, *next_output;
+  wl_list_for_each_safe(output, next_output, &shell->outputs, link) {
+    _destroy_output(output);
+  }
+
+  if (shell->compositor)
+    wl_compositor_destroy(shell->compositor);
 
   if (shell->discovery)
     wl_callback_destroy(shell->discovery);
@@ -1122,4 +1239,84 @@ void vt_binding_destroy(struct vt_binding_t *binding) {
 
   wl_list_remove(&binding->link);
   free(binding);
+}
+
+struct vt_output_t *vt_get_next_output(const struct vt_state_t *state,
+                                       const struct vt_output_t *after) {
+  if (!state || !_can_control(state->session)) {
+    if (!state)
+      errno = EINVAL;
+
+    return NULL;
+  }
+
+  struct vt_session_t *shell = state->session;
+  if (after && after->shell != shell) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  const struct wl_list *link = after ? after->link.next : shell->outputs.next;
+  struct vt_output_t *output;
+  return link == &shell->outputs ? NULL : wl_container_of(link, output, link);
+}
+
+struct vt_geometry_t vt_output_get_geometry(const struct vt_output_t *output) {
+  return output ? output->geometry : (struct vt_geometry_t){0};
+}
+
+void vt_output_get_size(const struct vt_output_t *output, uint32_t *width,
+                        uint32_t *height) {
+  if (width)
+    *width = output ? output->width : 0;
+
+  if (height)
+    *height = output ? output->height : 0;
+}
+
+struct wl_surface *vt_output_get_surface(struct vt_output_t *output) {
+  if (!output || !output->shell->compositor) {
+    errno = output ? ENOTSUP : EINVAL;
+    return NULL;
+  }
+
+  if (!output->surface) {
+    output->surface = wl_compositor_create_surface(output->shell->compositor);
+    if (output->surface)
+      vt_shell_output_v1_set_surface(output->proxy, output->surface);
+  }
+
+  return output->surface;
+}
+
+bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer) {
+  struct wl_surface *surface = vt_output_get_surface(output);
+  if (!surface)
+    return false;
+
+  wl_surface_attach(surface, buffer, 0, 0);
+  if (buffer)
+    wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
+
+  wl_surface_commit(surface);
+  return true;
+}
+
+bool vt_output_request_frame(struct vt_output_t *output) {
+  if (!output) {
+    errno = EINVAL;
+    return false;
+  }
+
+  vt_shell_output_v1_request_frame(output->proxy);
+  return true;
+}
+
+void vt_window_set_data(struct vt_window_t *window, void *data) {
+  if (window)
+    window->data = data;
+}
+
+void *vt_window_get_data(const struct vt_window_t *window) {
+  return window ? window->data : NULL;
 }

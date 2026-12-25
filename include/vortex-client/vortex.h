@@ -27,6 +27,9 @@
 
 struct wl_display;
 struct wl_output;
+struct wl_surface;
+struct wl_buffer;
+struct vt_output_t;
 
 /* Opaque Vortex client state. */
 struct vt_state_t;
@@ -167,6 +170,21 @@ struct vt_listener_t {
 
   /* Receive a completed batch. Serial zero marks the initial snapshot. */
   void (*done)(uint32_t serial, void *data);
+
+  /* Receive an output on first discovery and whenever its configuration changes. */
+  void (*output_configured)(struct vt_output_t *output, void *data);
+
+  /* Drop references to the output before returning. */
+  void (*output_removed)(struct vt_output_t *output, void *data);
+
+  /* Receive a requested animation tick in milliseconds. */
+  void (*output_frame)(struct vt_output_t *output, uint32_t time, void *data);
+
+  /* Track the pointer over a custom output in global logical pixels. */
+  void (*pointer_motion)(double x, double y, uint32_t time, void *data);
+
+  /* Receive notice that the pointer left custom composition. */
+  void (*pointer_leave)(void *data);
 };
 
 /* Subscribe to window events and copy the listener.
@@ -232,6 +250,35 @@ struct vt_window_t *vt_get_pointer_window(const struct vt_state_t *state);
  * windows are included. Returns NULL at the end of the history. */
 struct vt_window_t *vt_get_recent_window(const struct vt_state_t  *state,
                                          const struct vt_window_t *after);
+
+/* Return the next shell output, starting with NULL. Read-only clients get EPERM. */
+struct vt_output_t *vt_get_next_output(const struct vt_state_t *state,
+                                       const struct vt_output_t *after);
+
+/* Return the output rectangle in global logical pixels. */
+struct vt_geometry_t vt_output_get_geometry(const struct vt_output_t *output);
+
+/* Return the required buffer dimensions in physical pixels. */
+void vt_output_get_size(const struct vt_output_t *output, uint32_t *width,
+                        uint32_t *height);
+
+/* Create or retrieve the output's borrowed Wayland surface.
+ * Use this for custom damage, explicit synchronization or a graphics swapchain.
+ * A non-null buffer takes over the output on wl_surface.commit. */
+struct wl_surface *vt_output_get_surface(struct vt_output_t *output);
+
+/* Attach and commit a complete frame. Pass NULL to restore built-in composition.
+ * The caller owns the buffer and handles wl_buffer.release. */
+bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer);
+
+/* Request one output_frame callback. Multiple pending requests coalesce. */
+bool vt_output_request_frame(struct vt_output_t *output);
+
+/* Associate local data with a window for its lifetime. The caller owns it. */
+void vt_window_set_data(struct vt_window_t *window, void *data);
+
+/* Return the window's local data, initially NULL. */
+void *vt_window_get_data(const struct vt_window_t *window);
 
 /* Return the last reported position and size of the window. */
 struct vt_geometry_t vt_window_get_geometry(const struct vt_window_t *window);
