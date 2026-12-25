@@ -35,44 +35,6 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
-struct vt_session_t {
-  struct vt_shell_v1       *proxy;
-  struct vt_window_list_v1 *observer;
-  struct wl_registry       *registry;
-  struct wl_callback       *discovery;
-  bool                      read_only;
-  struct vt_keybinds_v1    *keybinds;
-  struct vt_listener_t      listener;
-  void                     *data;
-  struct wl_list            windows, history, bindings, outputs;
-  struct wl_compositor     *compositor;
-  struct vt_window_t       *focused, *pointer;
-  uint32_t                  serial;
-  bool                      pending;
-  int                       error;
-};
-
-struct vt_output_t {
-  struct vt_session_t *shell;
-  struct vt_shell_output_v1 *proxy;
-  struct wl_surface *surface;
-  struct wl_list link;
-  struct vt_geometry_t geometry;
-  uint32_t width, height;
-};
-
-struct vt_window_t {
-  void *data;
-  struct vt_session_t       *shell;
-  struct vt_shell_window_v1 *proxy;
-  struct vt_window_info_v1  *info;
-  char                      *identifier, *title, *app_id;
-  struct wl_list             link, history;
-  struct vt_geometry_t       geometry;
-  enum vt_window_mode_t      mode;
-  bool                       minimized, announced;
-};
-
 struct vt_binding_t {
   struct wl_list                      link;
   struct vt_keybind_v1               *key;
