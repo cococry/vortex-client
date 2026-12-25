@@ -74,8 +74,12 @@ struct vt_window_t {
   struct vt_shell_window_v1 *proxy;
   struct vt_window_info_v1  *info;
   char                      *identifier, *title, *app_id;
-  struct wl_list             link, history;
+  struct wl_list             link, history, surfaces;
+  struct vt_surface_stream_v1 *stream;
   struct vt_geometry_t       geometry;
   enum vt_window_mode_t      mode;
   bool                       minimized, announced;
 };
+
+__attribute__((visibility("hidden"))) void
+vt_surface_finish(struct vt_window_t *window);

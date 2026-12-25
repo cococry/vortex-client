@@ -218,6 +218,7 @@ static struct vt_window_t *_create_window(struct vt_session_t *shell) {
 
   window->shell = shell;
   wl_list_init(&window->history);
+  wl_list_init(&window->surfaces);
   wl_list_insert(shell->windows.prev, &window->link);
   return window;
 }
@@ -225,6 +226,9 @@ static struct vt_window_t *_create_window(struct vt_session_t *shell) {
 static void _announce(struct vt_window_t *window) {
   struct vt_session_t *shell = window->shell;
   window->announced = true;
+  if (shell->listener.surface_changed && !vt_window_watch_surfaces(window))
+    shell->error = errno;
+
   if (shell->listener.window_added)
     shell->listener.window_added(window, shell->data);
 }
@@ -374,7 +378,8 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
       return;
 
     shell->observer =
-        wl_registry_bind(registry, name, &vt_window_list_v1_interface, 1);
+        wl_registry_bind(registry, name, &vt_window_list_v1_interface,
+                         version < 2 ? version : 2);
     if (!shell->observer) {
       shell->error = ENOMEM;
       return;
@@ -622,6 +627,7 @@ static void _activate_requested(void *data, struct vt_shell_window_v1 *proxy) {
 }
 
 static void _window_destroy(struct vt_window_t *window) {
+  vt_surface_finish(window);
   wl_list_remove(&window->link);
   wl_list_remove(&window->history);
   if (window->proxy)

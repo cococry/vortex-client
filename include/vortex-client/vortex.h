@@ -30,6 +30,8 @@ struct wl_output;
 struct wl_surface;
 struct wl_buffer;
 struct vt_output_t;
+struct vt_surface_t;
+struct vt_buffer_t;
 
 /* Opaque Vortex client state. */
 struct vt_state_t;
@@ -185,6 +187,11 @@ struct vt_listener_t {
 
   /* Receive notice that the pointer left custom composition. */
   void (*pointer_leave)(void *data);
+
+  /* Subscribe to all window surfaces and receive changes after initial content.
+   * A closed surface is removed from iteration before this callback. */
+  void (*surface_changed)(struct vt_window_t *window, struct vt_surface_t *surface,
+                          bool closed, void *data);
 };
 
 /* Subscribe to window events and copy the listener.
@@ -369,3 +376,67 @@ struct vt_binding_t *vt_bind_pointer(struct vt_state_t *state, uint32_t button,
 /* Unregister a binding.
  * Safe inside its callback. vt_state_fini() frees remaining bindings. */
 void vt_binding_destroy(struct vt_binding_t *binding);
+
+/* Describe a mapped surface within a window. */
+enum vt_surface_role_t {
+  VT_SURFACE_TOPLEVEL,
+  VT_SURFACE_SUBSURFACE,
+  VT_SURFACE_POPUP,
+};
+
+/* Describe one borrowed buffer. All file descriptors belong to the lease.
+ * SHM has one sealed plane and a byte size. DMA-BUF uses DRM fourcc formats,
+ * a modifier and up to four planes. Wait for acquire_fence when it is >= 0. */
+struct vt_buffer_info_t {
+  bool dmabuf;
+  uint32_t width, height, format, size, planes;
+  uint64_t modifier;
+  int fds[4], acquire_fence;
+  uint32_t offsets[4], strides[4];
+  struct vt_geometry_t damage;
+};
+
+/* Describe the source rectangle in transformed buffer pixels. */
+struct vt_surface_mapping_t {
+  double x, y, width, height;
+  uint32_t transform, alpha;
+};
+
+/* Subscribe to a window's surfaces for polling. Both connection types can
+ * subscribe. A surface_changed listener subscribes automatically. */
+bool vt_window_watch_surfaces(struct vt_window_t *window);
+
+/* Iterate a window's mapped surfaces, starting with NULL. */
+struct vt_surface_t *vt_get_next_surface(const struct vt_window_t *window,
+                                         const struct vt_surface_t *after);
+
+/* Return the parent surface, or NULL for the root. */
+struct vt_surface_t *vt_surface_get_parent(const struct vt_surface_t *surface);
+
+/* Return the role of the surface. */
+enum vt_surface_role_t vt_surface_get_role(const struct vt_surface_t *surface);
+
+/* Return the surface rectangle in logical pixels relative to the window. */
+struct vt_geometry_t vt_surface_get_geometry(const struct vt_surface_t *surface);
+
+/* Return the stacking order within this window, lowest first. */
+uint32_t vt_surface_get_order(const struct vt_surface_t *surface);
+
+/* Return the current mapping from buffer pixels to the surface. */
+struct vt_surface_mapping_t vt_surface_get_mapping(const struct vt_surface_t *surface);
+
+/* Return the latest borrowed buffer, or NULL before its first frame.
+ * Retain it before dispatching more events if a GPU read is still pending. */
+struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface);
+
+/* Retain a buffer until the caller finishes sampling it. */
+struct vt_buffer_t *vt_buffer_ref(struct vt_buffer_t *buffer);
+
+/* Return the read-only description of a retained or borrowed buffer. */
+const struct vt_buffer_info_t *vt_buffer_get_info(const struct vt_buffer_t *buffer);
+
+/* Add a sync file for a GPU read. The caller retains ownership of the FD. */
+bool vt_buffer_add_release_fence(struct vt_buffer_t *buffer, int fence);
+
+/* Drop one retained reference. Release outstanding references before state teardown. */
+void vt_buffer_unref(struct vt_buffer_t *buffer);

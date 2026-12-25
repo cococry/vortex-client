@@ -33,7 +33,7 @@ endforeach
 
 vortex_client_lib = library(
   'vortex-client',
-  sources: ['src/client.c', 'src/shell.c'] + protocol_sources,
+  sources: ['src/client.c', 'src/shell.c', 'src/surface.c'] + protocol_sources,
   include_directories: vortex_client_inc,
   dependencies: [dep_wayland_client, dep_xkbcommon],
   install: true,
