@@ -408,7 +408,7 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
 
   if (!strcmp(interface, vt_shell_v1_interface.name) && !shell->proxy) {
     shell->proxy = wl_registry_bind(registry, name, &vt_shell_v1_interface,
-                                    version < 4 ? version : 4);
+                                    version < 5 ? version : 5);
     if (shell->proxy)
       vt_shell_v1_add_listener(shell->proxy, &shell_listener, shell);
     else
@@ -1372,6 +1372,47 @@ bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags) {
   }
 
   vt_shell_window_v1_set_occlusion(window->proxy, flags);
+  return true;
+}
+
+bool vt_window_set_opaque_region(struct vt_window_t *window,
+                                 const struct vt_geometry_t *rects, size_t count) {
+  if (!_can_control(window ? window->shell : NULL))
+    return false;
+
+  if (vt_shell_window_v1_get_version(window->proxy) < 5 || !window->shell->compositor) {
+    errno = ENOTSUP;
+    return false;
+  }
+
+  if (!rects && count) {
+    errno = EINVAL;
+    return false;
+  }
+
+  for (size_t i = 0; i < count; i++) {
+    if (rects[i].width <= 0 || rects[i].height <= 0 ||
+        (int64_t)rects[i].x + rects[i].width > INT32_MAX ||
+        (int64_t)rects[i].y + rects[i].height > INT32_MAX) {
+      errno = EINVAL;
+      return false;
+    }
+  }
+
+  struct wl_region *region = NULL;
+  if (rects) {
+    region = wl_compositor_create_region(window->shell->compositor);
+    if (!region)
+      return false;
+
+    for (size_t i = 0; i < count; i++)
+      wl_region_add(region, rects[i].x, rects[i].y, rects[i].width, rects[i].height);
+  }
+
+  vt_shell_window_v1_set_opaque_region(window->proxy, region);
+  if (region)
+    wl_region_destroy(region);
+
   return true;
 }
 

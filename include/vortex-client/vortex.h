@@ -318,6 +318,13 @@ enum vt_occlusion_t {
  * the tree's own content available and damages its projection or the output. */
 bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags);
 
+/* Replace the toplevel's opaque coverage on tracked outputs at the next commit.
+ * Rectangles are relative to the window's logical top left and can extend
+ * outside it. Pass NULL and zero to restore the application's coverage, or
+ * a non-NULL pointer and zero for empty coverage. The array is copied. */
+bool vt_window_set_opaque_region(struct vt_window_t *window,
+                                 const struct vt_geometry_t *rects, size_t count);
+
 /* Stage projected bounds in global logical pixels for a custom window tree.
  * Pass an empty rectangle to restore ordinary placement and damage. */
 bool vt_window_set_projection(struct vt_window_t *window, struct vt_geometry_t bounds);
