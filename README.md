@@ -1,7 +1,7 @@
 # vortex-client
 
 This is the offical C client-library for [vortex](https://github.com/cococry/vortex), the high-performance, independent Wayland compositor written in C.
-It is a wrapper around multiple [vortex protocols](https://github.com/cococry/vortex-protocols) and can be compared with the X11 client library but for a Wayland instead of an X server.
+It is a wrapper around multiple [vortex protocols](https://github.com/cococry/vortex-protocols) and can be compared with the X11 client library but for a vortex server.
 
 ## Building
 
