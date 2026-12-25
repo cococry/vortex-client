@@ -24,6 +24,7 @@
 
 #include "internal.h"
 #include "vt-keybinds-v1-client-protocol.h"
+#include "vt-surface-v1-client-protocol.h"
 #include "vt-shell-v1-client-protocol.h"
 #include "vt-window-list-v1-client-protocol.h"
 #include <errno.h>

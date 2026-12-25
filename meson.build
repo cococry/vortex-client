@@ -19,7 +19,7 @@ vortex_protocols = subproject('vortex-protocols').get_variable('vortex_protocols
 
 wayland_scanner = find_program('wayland-scanner')
 protocol_sources = []
-foreach protocol : ['vt-shell-v1', 'vt-keybinds-v1', 'vt-window-list-v1']
+foreach protocol : ['vt-shell-v1', 'vt-keybinds-v1', 'vt-window-list-v1', 'vt-surface-v1']
   foreach mode : ['client-header', 'private-code']
     suffix = mode == 'client-header' ? '-client-protocol.h' : '-protocol.c'
     protocol_sources += custom_target(
