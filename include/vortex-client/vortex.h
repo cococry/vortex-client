@@ -391,6 +391,8 @@ struct vt_buffer_info_t {
   bool dmabuf;
   uint32_t width, height, format, size, planes;
   uint64_t modifier;
+  /* Cache DMA-BUF imports by this session-local ID. Zero for SHM. */
+  uint64_t storage_id;
   int fds[4], acquire_fence;
   uint32_t offsets[4], strides[4];
   struct vt_geometry_t damage;

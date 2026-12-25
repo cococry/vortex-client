@@ -64,7 +64,8 @@ static void _frame(void *data, struct vt_surface_view_v1 *view,
                    int32_t width, int32_t height);
 static void _closed(void *data, struct vt_surface_view_v1 *view);
 static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy, uint32_t width,
-                    uint32_t height, uint32_t format, uint32_t hi, uint32_t lo);
+                    uint32_t height, uint32_t format, uint32_t hi, uint32_t lo,
+                    uint32_t storage_hi, uint32_t storage_lo);
 static void _plane(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
                    uint32_t offset, uint32_t stride);
 static void _shm(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
@@ -164,7 +165,8 @@ static void _closed(void *data, struct vt_surface_view_v1 *view) {
 }
 
 static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy, uint32_t width,
-                    uint32_t height, uint32_t format, uint32_t hi, uint32_t lo) {
+                    uint32_t height, uint32_t format, uint32_t hi, uint32_t lo,
+                    uint32_t storage_hi, uint32_t storage_lo) {
   (void)proxy;
   struct vt_buffer_t *buffer = data;
   buffer->info.dmabuf = true;
@@ -172,6 +174,7 @@ static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy, uint32_t wid
   buffer->info.height = height;
   buffer->info.format = format;
   buffer->info.modifier = ((uint64_t)hi << 32) | lo;
+  buffer->info.storage_id = ((uint64_t)storage_hi << 32) | storage_lo;
 }
 
 static void _plane(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
