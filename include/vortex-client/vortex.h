@@ -486,7 +486,7 @@ vt_surface_get_mapping(const struct vt_surface_t *surface);
 
 /* Return the latest borrowed buffer, or NULL before its first frame.
  * Retain it before dispatching more events if a GPU read is still pending. */
-struct vt_buffer_t vt_surface_get_buffer(const struct vt_surface_t *surface);
+struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface);
 
 /* Retain a buffer until the caller finishes sampling it. */
 struct vt_buffer_t *vt_buffer_ref(struct vt_buffer_t *buffer);
