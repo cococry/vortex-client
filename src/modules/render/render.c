@@ -24,11 +24,79 @@
 #include "../../internal.h"
 
 #include <errno.h>
+#include <linux/dma-buf.h>
+#include <poll.h>
 #include <stdlib.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client-protocol.h>
+
+struct cached_image_t {
+  struct wl_list    link;
+  uint64_t          namespace_id, storage_id;
+  struct rn_image_t image;
+  unsigned          users;
+};
+
+enum { MAX_IDLE_IMAGES = 32 };
+
+static struct cached_image_t *_lookup(struct vt_render_t       *renderer,
+                                      const struct vt_buffer_t *buffer) {
+  const struct vt_buffer_info_t *info = vt_buffer_get_info(buffer);
+  if (!info->dmabuf || !info->storage_id)
+    return NULL;
+
+  uint64_t               namespace_id = vt_buffer_namespace(buffer);
+  struct cached_image_t *entry;
+  wl_list_for_each(entry, &renderer->cache, link) {
+    if (entry->namespace_id == namespace_id &&
+        entry->storage_id == info->storage_id)
+      return entry;
+  }
+  return NULL;
+}
+
+static void _evict(struct vt_render_t *renderer, struct cached_image_t *entry) {
+  wl_list_remove(&entry->link);
+  rn_texture_release(renderer->state, &entry->image);
+  free(entry);
+  renderer->idle_count--;
+}
+
+static void _return_entry(struct vt_render_t    *renderer,
+                          struct cached_image_t *entry) {
+  if (--entry->users)
+    return;
+
+  /* limit only idle storage, live views can outnumber the cache budget. */
+  if (++renderer->idle_count <= MAX_IDLE_IMAGES)
+    return;
+  struct cached_image_t *candidate;
+  wl_list_for_each_reverse(candidate, &renderer->cache, link) {
+    if (!candidate->users) {
+      _evict(renderer, candidate);
+      return;
+    }
+  }
+}
+
+static void _cache(struct vt_render_image_t *image) {
+  struct vt_render_t            *renderer = image->renderer;
+  const struct vt_buffer_info_t *info = vt_buffer_get_info(image->buffer);
+  if (!info->dmabuf || !info->storage_id)
+    return;
+
+  struct cached_image_t *entry = calloc(1, sizeof(*entry));
+  if (!entry)
+    return;
+  entry->namespace_id = vt_buffer_namespace(image->buffer);
+  entry->storage_id = info->storage_id;
+  entry->image = image->image;
+  entry->users = 1;
+  wl_list_insert(&renderer->cache, &entry->link);
+}
 
 #ifdef VT_HAS_VULKAN
 #include <runara/vulkan.h>
@@ -116,6 +184,8 @@ vt_render_init_impl(struct rn_state_t                *runara,
   if (!renderer)
     return NULL;
 
+  wl_list_init(&renderer->cache);
+  renderer->fence_fd = -1;
   renderer->owns_state = external != NULL;
   renderer->state = runara ? runara : rn_state_init_for_importing(external);
   if (!renderer->state) {
@@ -127,6 +197,8 @@ vt_render_init_impl(struct rn_state_t                *runara,
 #ifdef VT_HAS_OPENGL
   if (renderer->backend == RN_RENDER_BACKEND_OPENGL &&
       rn_gl_prepare_imports(renderer->state) != RN_OK) {
+    if (renderer->owns_state)
+      rn_state_fini(renderer->state);
     free(renderer);
     errno = EINVAL;
     return NULL;
@@ -161,24 +233,94 @@ bool vt_render_fini(struct vt_render_t *renderer) {
     return false;
   }
 
+  struct cached_image_t *entry, *next;
+  wl_list_for_each_safe(entry, next, &renderer->cache, link)
+      _evict(renderer, entry);
+  if (renderer->fence_fd >= 0)
+    close(renderer->fence_fd);
   if (renderer->owns_state)
     rn_state_fini(renderer->state);
   free(renderer);
   return true;
 }
 
-static void _clear_image(struct vt_render_image_t *image) {
-#ifdef VT_HAS_OPENGL
-  if (image->gl_texture && vt_buffer_get_info(image->buffer)->dmabuf) {
-    int fd = rn_gl_export_release_fence(image->renderer->state);
-    if (fd >= 0) {
-      vt_buffer_add_release_fence(image->buffer, fd);
-      close(fd);
+static bool _release_fence(struct vt_buffer_t *buffer, int fd) {
+  const struct vt_buffer_info_t *info = vt_buffer_get_info(buffer);
+  if (info->acquire_fence < 0) {
+    struct dma_buf_import_sync_file sync = {.flags = DMA_BUF_SYNC_READ,
+                                            .fd = fd};
+    for (uint32_t i = 0; i < info->planes; i++) {
+      if (ioctl(info->fds[i], DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &sync) < 0)
+        return false;
     }
   }
+  return vt_buffer_add_release_fence(buffer, fd);
+}
+
+static bool _protect_reads(struct vt_render_image_t *image) {
+  const struct vt_buffer_info_t *info = vt_buffer_get_info(image->buffer);
+  if (!info || !info->dmabuf)
+    return true;
+
+  struct vt_render_t *renderer = image->renderer;
+#ifdef VT_HAS_VULKAN
+  if (renderer->backend == RN_RENDER_BACKEND_VULKAN) {
+    uint64_t submitted, completed;
+    if (rn_vk_submission_status(renderer->state, &submitted, &completed) !=
+        RN_OK)
+      return false;
+    if (submitted == completed)
+      return true;
+
+    /* Runara exports each submission once. The same fence covers all of
+     * the leases sampled by that submission. */
+    if (renderer->fence_submission != submitted) {
+      if (renderer->fence_fd >= 0)
+        close(renderer->fence_fd);
+      renderer->fence_fd = -1;
+      if (rn_vk_export_render_fence(renderer->state, &renderer->fence_fd) ==
+          RN_OK)
+        renderer->fence_submission = submitted;
+    }
+    if (renderer->fence_submission == submitted &&
+        (renderer->fence_fd < 0 ||
+         _release_fence(image->buffer, renderer->fence_fd)))
+      return true;
+
+    /* Foreign devices may lack sync-file export. Wait only for this queue
+     * and preserve imports already queued for the next frame. */
+    struct rn_vk_native_handles_t handles;
+    return rn_vk_get_native_handles(renderer->state, &handles) == RN_OK &&
+           vkQueueWaitIdle(handles.graphics_queue) == VK_SUCCESS;
+  }
 #endif
-  if (image->image.width)
-    rn_texture_release(image->renderer->state, &image->image);
+#ifdef VT_HAS_OPENGL
+  int fd = rn_gl_export_release_fence(renderer->state);
+  if (fd < 0)
+    return true; /* Runara finished the reads synchronously. */
+  bool ok = _release_fence(image->buffer, fd);
+  if (!ok) {
+    struct pollfd wait = {.fd = fd, .events = POLLIN};
+    int           status;
+    do {
+      status = poll(&wait, 1, -1);
+    } while (status < 0 && errno == EINTR);
+    ok = status > 0 && (wait.revents & POLLIN);
+  }
+  close(fd);
+  return ok;
+#else
+  return false;
+#endif
+}
+
+static void _clear_image(struct vt_render_image_t *image) {
+  struct vt_render_t    *renderer = image->renderer;
+  struct cached_image_t *entry = _lookup(renderer, image->buffer);
+  if (entry && entry->image.texture == image->image.texture)
+    _return_entry(renderer, entry);
+  else
+    rn_texture_release(renderer->state, &image->image);
   vt_buffer_unref(image->buffer);
   *image = (struct vt_render_image_t){0};
 }
@@ -195,6 +337,10 @@ bool vt_render_release(struct vt_render_image_t *image) {
     return false;
   }
 
+  if (!_protect_reads(image)) {
+    errno = EIO;
+    return false;
+  }
   image->renderer->images--;
   _clear_image(image);
   return true;
@@ -222,6 +368,9 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
     return RN_OK;
   }
 
+  if (!_protect_reads(out))
+    return RN_ERROR_BACKEND;
+
   const struct vt_buffer_info_t *old = vt_buffer_get_info(out->buffer);
   bool                           reuse = old && !old->dmabuf && !info->dmabuf &&
                old->width == info->width && old->height == info->height &&
@@ -239,35 +388,65 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
   next.renderer = renderer;
   next.buffer = vt_buffer_ref(buffer);
 
-  void       *pixels = NULL;
-  rn_result_t result = RN_ERROR_INVALID_ARGUMENT;
-  if (!info->dmabuf) {
-    struct stat st;
-    if (info->planes != 1 || !info->size ||
-        (info->format != WL_SHM_FORMAT_ARGB8888 &&
-         info->format != WL_SHM_FORMAT_XRGB8888) ||
-        fstat(info->fds[0], &st) < 0 || st.st_size < info->size)
+  struct cached_image_t *entry = _lookup(renderer, buffer);
+  rn_result_t            result = RN_ERROR_INVALID_ARGUMENT;
+  if (entry) {
+    if (entry->image.width != info->width ||
+        entry->image.height != info->height)
       goto fail;
-    pixels = mmap(NULL, info->size, PROT_READ, MAP_SHARED, info->fds[0], 0);
-    if (pixels == MAP_FAILED) {
-      result = RN_ERROR_BACKEND;
-      goto fail;
-    }
-  }
-
-  result = RN_ERROR_BACKEND;
+    next.image = entry->image;
 #ifdef VT_HAS_VULKAN
-  if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
-    result = _vk_import(&next, info, pixels, damage);
+    if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
+      result = rn_vk_image_acquire_dmabuf(renderer->state, &next.image,
+                                          info->acquire_fence);
 #endif
 #ifdef VT_HAS_OPENGL
-  if (renderer->backend == RN_RENDER_BACKEND_OPENGL)
-    result = _gl_import(&next, info, pixels, damage);
+    if (renderer->backend == RN_RENDER_BACKEND_OPENGL) {
+      result = rn_gl_image_acquire_dmabuf(renderer->state, &next.image,
+                                          info->acquire_fence);
+      next.gl_texture = rn_gl_image_texture(renderer->state, &next.image);
+    }
 #endif
-  if (pixels)
-    munmap(pixels, info->size);
-  if (result != RN_OK)
-    goto fail;
+    if (result != RN_OK)
+      goto fail;
+    if (!entry->users)
+      renderer->idle_count--;
+    entry->users++;
+    wl_list_remove(&entry->link);
+    wl_list_insert(&renderer->cache, &entry->link);
+  } else {
+    void *pixels = NULL;
+    if (!info->dmabuf) {
+      struct stat st;
+      if (info->planes != 1 || !info->size ||
+          (info->format != WL_SHM_FORMAT_ARGB8888 &&
+           info->format != WL_SHM_FORMAT_XRGB8888) ||
+          fstat(info->fds[0], &st) < 0 || st.st_size < info->size)
+        goto fail;
+      pixels = mmap(NULL, info->size, PROT_READ, MAP_SHARED, info->fds[0], 0);
+      if (pixels == MAP_FAILED) {
+        result = RN_ERROR_BACKEND;
+        goto fail;
+      }
+    }
+
+    result = RN_ERROR_BACKEND;
+#ifdef VT_HAS_VULKAN
+    if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
+      result = _vk_import(&next, info, pixels, damage);
+#endif
+#ifdef VT_HAS_OPENGL
+    if (renderer->backend == RN_RENDER_BACKEND_OPENGL)
+      result = _gl_import(&next, info, pixels, damage);
+#endif
+
+    if (pixels)
+      munmap(pixels, info->size);
+    if (result != RN_OK)
+      goto fail;
+
+    _cache(&next);
+  }
 
   if (reuse) {
     vt_buffer_unref(out->buffer);
@@ -280,9 +459,8 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
   return RN_OK;
 
 fail:
-  if (reuse)
-    vt_buffer_unref(next.buffer);
-  else
-    _clear_image(&next);
+  if (!reuse && !entry && next.image.width)
+    rn_texture_release(renderer->state, &next.image);
+  vt_buffer_unref(next.buffer);
   return result;
 }

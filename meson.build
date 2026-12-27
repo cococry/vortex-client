@@ -1,7 +1,7 @@
 project(
   'vortex-client',
   'c',
-  version: '0.5.1',
+  version: '0.8.0',
   meson_version: '>=1.1',
   default_options: [
     'default_library=shared',
@@ -15,7 +15,7 @@ vortex_client_inc = include_directories('include')
 dep_wayland_client = dependency('wayland-client')
 dep_xkbcommon = dependency('xkbcommon')
 
-vortex_protocols = subproject('vortex-protocols').get_variable('vortex_protocols')
+vortex_protocols = subproject('vortex-protocols', version: '>=0.6.0').get_variable('vortex_protocols')
 
 wayland_scanner = find_program('wayland-scanner')
 protocol_sources = []

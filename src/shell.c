@@ -24,8 +24,8 @@
 
 #include "internal.h"
 #include "vt-keybinds-v1-client-protocol.h"
-#include "vt-surface-v1-client-protocol.h"
 #include "vt-shell-v1-client-protocol.h"
+#include "vt-surface-v1-client-protocol.h"
 #include "vt-window-list-v1-client-protocol.h"
 #include <errno.h>
 #include <linux/input-event-codes.h>
@@ -382,7 +382,7 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
 
     shell->observer =
         wl_registry_bind(registry, name, &vt_window_list_v1_interface,
-                         version < 2 ? version : 2);
+                         version < 3 ? version : 3);
     if (!shell->observer) {
       shell->error = ENOMEM;
       return;
@@ -408,7 +408,7 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
 
   if (!strcmp(interface, vt_shell_v1_interface.name) && !shell->proxy) {
     shell->proxy = wl_registry_bind(registry, name, &vt_shell_v1_interface,
-                                    version < 5 ? version : 5);
+                                    version < 7 ? version : 7);
     if (shell->proxy)
       vt_shell_v1_add_listener(shell->proxy, &shell_listener, shell);
     else

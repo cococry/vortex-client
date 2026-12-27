@@ -23,8 +23,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "internal.h"
-#include "vt-surface-v1-client-protocol.h"
 #include "vt-shell-v1-client-protocol.h"
+#include "vt-surface-v1-client-protocol.h"
 #include "vt-window-list-v1-client-protocol.h"
 #include <errno.h>
 #include <stdatomic.h>
@@ -41,6 +41,8 @@ struct vt_surface_t {
   struct vt_geometry_t        geometry;
   struct vt_surface_mapping_t mapping;
   uint32_t                    order;
+  bool                        pending_opaque, opaque;
+  uint64_t                    last_frame;
   struct vt_buffer_t         *buffer;
 };
 
@@ -48,7 +50,7 @@ struct vt_buffer_t {
   struct vt_surface_buffer_v1 *proxy;
   struct vt_surface_t         *surface;
   struct vt_buffer_info_t      info;
-  uint64_t                     frame_id, previous_id;
+  uint64_t                     frame_id, previous_id, namespace_id;
   unsigned                     refs;
 };
 
@@ -64,6 +66,8 @@ static void _frame(void *data, struct vt_surface_view_v1 *view,
                    struct vt_surface_buffer_v1 *proxy, int32_t x, int32_t y,
                    int32_t width, int32_t height);
 static void _closed(void *data, struct vt_surface_view_v1 *view);
+static void _opaque(void *data, struct vt_surface_view_v1 *view,
+                    uint32_t value);
 static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy,
                     uint32_t width, uint32_t height, uint32_t format,
                     uint32_t hi, uint32_t lo, uint32_t storage_hi,
@@ -86,6 +90,7 @@ static const struct vt_surface_view_v1_listener view_listener = {
     .mapping = _mapping,
     .frame = _frame,
     .closed = _closed,
+    .opaque = _opaque,
 };
 
 static const struct vt_surface_buffer_v1_listener buffer_listener = {
@@ -123,7 +128,7 @@ static void _geometry(void *data, struct vt_surface_view_v1 *view, int32_t x,
   struct vt_surface_t *surface = data;
   surface->geometry = (struct vt_geometry_t){x, y, width, height};
   surface->order = order;
-  if (surface->buffer)
+  if (surface->last_frame)
     _notify(surface, false);
 }
 
@@ -138,6 +143,13 @@ static void _mapping(void *data, struct vt_surface_view_v1 *view, wl_fixed_t x,
                                                    wl_fixed_to_double(height),
                                                    transform,
                                                    alpha};
+}
+
+static void _opaque(void *data, struct vt_surface_view_v1 *view,
+                    uint32_t value) {
+  (void)view;
+  struct vt_surface_t *surface = data;
+  surface->pending_opaque = value != 0;
 }
 
 static void _frame(void *data, struct vt_surface_view_v1 *view,
@@ -221,16 +233,26 @@ static void _ready(void *data, struct vt_surface_buffer_v1 *proxy) {
   (void)proxy;
   struct vt_buffer_t  *buffer = data;
   struct vt_surface_t *surface = buffer->surface;
-  /* Leases can outlive their surface. Keep the predecessor's identity
-   * without retaining its storage or relying on a recycled pointer. */
+
   static _Atomic uint64_t next_frame;
   buffer->frame_id =
       atomic_fetch_add_explicit(&next_frame, 1, memory_order_relaxed) + 1;
-  if (surface->buffer)
-    buffer->previous_id = surface->buffer->frame_id;
+
+  /* storage IDs are local to a session. the first frame supplies a unique
+   * namespace which remains valid after the window or session disappears. */
+  struct vt_session_t *session = surface->window->shell;
+  if (!session->buffer_namespace)
+    session->buffer_namespace = buffer->frame_id;
+  buffer->namespace_id = session->buffer_namespace;
+
+  buffer->previous_id = surface->last_frame;
+  surface->last_frame = buffer->frame_id;
+
   vt_buffer_unref(surface->buffer);
   surface->buffer = buffer;
+  surface->opaque = surface->pending_opaque;
   vt_surface_view_v1_ack(surface->proxy);
+
   _notify(surface, false);
 }
 
@@ -316,6 +338,30 @@ struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface) {
   return surface ? surface->buffer : NULL;
 }
 
+static bool _can_refresh(const struct vt_surface_t *surface) {
+  return surface && surface->window->proxy &&
+         vt_shell_window_v1_get_version(surface->window->proxy) >= 7;
+}
+
+bool vt_surface_drop_buffer(struct vt_surface_t *surface) {
+  if (!_can_refresh(surface))
+    return false;
+  vt_buffer_unref(surface->buffer);
+  surface->buffer = NULL;
+  return true;
+}
+
+bool vt_surface_request_buffer(struct vt_surface_t *surface) {
+  if (!_can_refresh(surface))
+    return false;
+  vt_surface_view_v1_refresh(surface->proxy);
+  return true;
+}
+
+bool vt_surface_is_opaque(const struct vt_surface_t *surface) {
+  return surface && surface->opaque;
+}
+
 struct vt_buffer_t *vt_buffer_ref(struct vt_buffer_t *buffer) {
   if (buffer)
     buffer->refs++;
@@ -331,6 +377,10 @@ vt_buffer_get_info(const struct vt_buffer_t *buffer) {
 bool vt_buffer_follows(const struct vt_buffer_t *buffer,
                        const struct vt_buffer_t *previous) {
   return buffer->previous_id && buffer->previous_id == previous->frame_id;
+}
+
+uint64_t vt_buffer_namespace(const struct vt_buffer_t *buffer) {
+  return buffer->namespace_id;
 }
 
 bool vt_buffer_add_release_fence(struct vt_buffer_t *buffer, int fence) {

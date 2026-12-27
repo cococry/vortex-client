@@ -55,6 +55,7 @@ struct vt_session_t {
   struct wl_compositor     *compositor;
   struct vt_window_t       *focused, *pointer;
   uint32_t                  serial;
+  uint64_t                  buffer_namespace;
   bool                      pending;
   int                       error;
 };
@@ -89,3 +90,6 @@ vt_surface_finish(struct vt_window_t *window);
 __attribute__((visibility("hidden"))) bool
 vt_buffer_follows(const struct vt_buffer_t *buffer,
                   const struct vt_buffer_t *previous);
+
+__attribute__((visibility("hidden"))) uint64_t
+vt_buffer_namespace(const struct vt_buffer_t *buffer);

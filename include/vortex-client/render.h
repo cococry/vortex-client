@@ -94,28 +94,26 @@ struct vt_render_image_t {
 
 /* Import a buffer for sampling.
  *
- * Call before rn_begin() or rn_vk_import_begin() for each frame that samples
- * the buffer. For external Vulkan, submit the engine's work on the supplied
- * graphics queue between rn_vk_import_begin() and rn_vk_import_end().
- * Pass the same handle to reuse the import.
+ * Reuse one handle per surface. Call before each frame that samples the
+ * buffer, or from Runara's Vulkan prepare_frame callback. The renderer
+ * caches DMA-BUF textures across leases and handles synchronization.
  *
- * The helper selects the backend and
- * handles DMA-BUF planes, acquire fences and ARGB8888/XRGB8888 SHM snapshots.
- * Consecutive SHM frames from the same surface upload only the damaged pixels
- * when size and format match.
+ * For external Vulkan, submit the engine's work on the supplied graphics
+ * queue between rn_vk_import_begin() and rn_vk_import_end(). Vulkan needs
+ * enable_dmabuf_import for DMA-BUF. On a Runara-owned device, enable
+ * enable_render_fence_export to return leases without a queue wait.
+ * OpenGL needs EGLImage import support for DMA-BUF.
  *
- * Skipped frames trigger a full upload.
- * Vulkan needs enable_dmabuf_import for DMA-BUF. OpenGL needs EGLImage
- * import support for DMA-BUF.
- *
- * SHM uploads work without that extension.
+ * Consecutive ARGB8888 or XRGB8888 SHM frames upload only damaged pixels
+ * when size and format match. Skipped frames trigger a full upload.
  * A failed import leaves the previous image intact.
  */
 rn_result_t vt_render_import(struct vt_render_t       *renderer,
                              struct vt_buffer_t       *buffer,
                              struct vt_render_image_t *out);
 
-/* Release the image and its buffer lease between frames.
+/* Release the image handle and its buffer lease between frames.
+ * Cached textures can remain resident until eviction or vt_render_fini().
  * Call before destroying the renderer or closing the Vortex connection.
  * Returns false during a frame or if the original EGL context is not current.
  * Releasing an empty handle is a no-op.

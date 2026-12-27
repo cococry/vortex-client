@@ -484,9 +484,22 @@ uint32_t vt_surface_get_order(const struct vt_surface_t *surface);
 struct vt_surface_mapping_t
 vt_surface_get_mapping(const struct vt_surface_t *surface);
 
-/* Return the latest borrowed buffer, or NULL before its first frame.
- * Retain it before dispatching more events if a GPU read is still pending. */
+/* Return whether the entire mapped content is known to be opaque at unit alpha.
+ * Older servers provide no opacity hint and return false. */
+bool vt_surface_is_opaque(const struct vt_surface_t *surface);
+
+/* Return the latest borrowed buffer, or NULL before delivery or after dropping
+ * it. Retain it before dispatching more events if a GPU read is still pending.
+ */
 struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface);
+
+/* Drop the surface's buffer reference. Retained references remain valid.
+ * Returns false if the server cannot refresh this view. */
+bool vt_surface_drop_buffer(struct vt_surface_t *surface);
+
+/* Request the latest buffer asynchronously, even for unchanged content.
+ * The surface listener receives it unless the view closes first. */
+bool vt_surface_request_buffer(struct vt_surface_t *surface);
 
 /* Retain a buffer until the caller finishes sampling it. */
 struct vt_buffer_t *vt_buffer_ref(struct vt_buffer_t *buffer);
