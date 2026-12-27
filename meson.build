@@ -1,7 +1,7 @@
 project(
   'vortex-client',
   'c',
-  version: '0.4.1',
+  version: '0.5.0',
   meson_version: '>=1.1',
   default_options: [
     'default_library=shared',
@@ -31,22 +31,33 @@ foreach protocol : ['vt-shell-v1', 'vt-keybinds-v1', 'vt-window-list-v1', 'vt-su
   endforeach
 endforeach
 
+client_deps = [dep_wayland_client, dep_xkbcommon]
+client_public_deps = []
+client_modules = []
+client_headers = files('include/vortex-client/vortex.h')
+client_requires = []
+
+foreach module : get_option('modules')
+  subdir('src/modules/' + module)
+endforeach
+
 vortex_client_lib = library(
   'vortex-client',
   sources: ['src/client.c', 'src/shell.c', 'src/surface.c'] + protocol_sources,
   include_directories: vortex_client_inc,
-  dependencies: [dep_wayland_client, dep_xkbcommon],
+  dependencies: client_deps,
+  link_whole: client_modules,
   install: true,
 )
 
 vortex_client_dep = declare_dependency(
   link_with: vortex_client_lib,
   include_directories: vortex_client_inc,
-  dependencies: [dep_wayland_client, dep_xkbcommon],
+  dependencies: [dep_wayland_client, dep_xkbcommon] + client_public_deps,
 )
 
 install_headers(
-  'include/vortex-client/vortex.h',
+  client_headers,
   subdir: 'vortex-client',
 )
 
@@ -56,6 +67,7 @@ import('pkgconfig').generate(
   description: 'Vortex compositor client library',
   version: meson.project_version(),
   libraries: vortex_client_lib,
+  requires: client_requires,
   requires_private: ['wayland-client', 'xkbcommon'],
   subdirs: ['.', 'vortex-client'],
 )

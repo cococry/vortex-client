@@ -24,8 +24,8 @@
 
 #include "internal.h"
 #include "vt-keybinds-v1-client-protocol.h"
-#include "vt-surface-v1-client-protocol.h"
 #include "vt-shell-v1-client-protocol.h"
+#include "vt-surface-v1-client-protocol.h"
 #include "vt-window-list-v1-client-protocol.h"
 #include <errno.h>
 #include <linux/input-event-codes.h>
@@ -82,11 +82,11 @@ static void _window(void *data, struct vt_shell_v1 *proxy,
                     struct vt_shell_window_v1 *handle);
 static void _output(void *data, struct vt_shell_v1 *proxy,
                     struct vt_shell_output_v1 *handle);
-static void _configure(void *data, struct vt_shell_output_v1 *proxy,
-                       int32_t x, int32_t y, int32_t width, int32_t height,
+static void _configure(void *data, struct vt_shell_output_v1 *proxy, int32_t x,
+                       int32_t y, int32_t width, int32_t height,
                        uint32_t pixel_width, uint32_t pixel_height);
-static void _damage(void *data, struct vt_shell_output_v1 *proxy, uint32_t serial,
-                    struct wl_array *rectangles);
+static void _damage(void *data, struct vt_shell_output_v1 *proxy,
+                    uint32_t serial, struct wl_array *rectangles);
 static void _frame(void *data, struct vt_shell_output_v1 *proxy, uint32_t time);
 static void _remove_output(void *data, struct vt_shell_output_v1 *proxy);
 static void _destroy_output(struct vt_output_t *output);
@@ -415,8 +415,8 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
       shell->error = ENOMEM;
   } else if (!strcmp(interface, wl_compositor_interface.name) &&
              !shell->compositor) {
-    shell->compositor = wl_registry_bind(registry, name, &wl_compositor_interface,
-                                         version < 4 ? version : 4);
+    shell->compositor = wl_registry_bind(
+        registry, name, &wl_compositor_interface, version < 4 ? version : 4);
   } else if (!strcmp(interface, vt_keybinds_v1_interface.name) &&
              !shell->keybinds) {
     shell->keybinds =
@@ -451,7 +451,7 @@ static void _output(void *data, struct vt_shell_v1 *proxy,
                     struct vt_shell_output_v1 *handle) {
   (void)proxy;
   struct vt_session_t *shell = data;
-  struct vt_output_t *output = calloc(1, sizeof(*output));
+  struct vt_output_t  *output = calloc(1, sizeof(*output));
   if (!output) {
     vt_shell_output_v1_destroy(handle);
     shell->error = ENOMEM;
@@ -474,11 +474,11 @@ static void _output(void *data, struct vt_shell_v1 *proxy,
   }
 }
 
-static void _configure(void *data, struct vt_shell_output_v1 *proxy,
-                       int32_t x, int32_t y, int32_t width, int32_t height,
+static void _configure(void *data, struct vt_shell_output_v1 *proxy, int32_t x,
+                       int32_t y, int32_t width, int32_t height,
                        uint32_t pixel_width, uint32_t pixel_height) {
   (void)proxy;
-  struct vt_output_t *output = data;
+  struct vt_output_t  *output = data;
   struct vt_session_t *shell = output->shell;
   output->damage_serial = 0;
   output->damage.size = 0;
@@ -489,10 +489,10 @@ static void _configure(void *data, struct vt_shell_output_v1 *proxy,
     shell->listener.output_configured(output, shell->data);
 }
 
-static void _damage(void *data, struct vt_shell_output_v1 *proxy, uint32_t serial,
-                    struct wl_array *rectangles) {
+static void _damage(void *data, struct vt_shell_output_v1 *proxy,
+                    uint32_t serial, struct wl_array *rectangles) {
   (void)proxy;
-  struct vt_output_t *output = data;
+  struct vt_output_t  *output = data;
   struct vt_session_t *shell = output->shell;
   if (!output->tracking || !serial || !rectangles->size ||
       rectangles->size % sizeof(struct vt_geometry_t)) {
@@ -514,9 +514,10 @@ static void _damage(void *data, struct vt_shell_output_v1 *proxy, uint32_t seria
                                 shell->data);
 }
 
-static void _frame(void *data, struct vt_shell_output_v1 *proxy, uint32_t time) {
+static void _frame(void *data, struct vt_shell_output_v1 *proxy,
+                   uint32_t time) {
   (void)proxy;
-  struct vt_output_t *output = data;
+  struct vt_output_t  *output = data;
   struct vt_session_t *shell = output->shell;
   if (shell->listener.output_frame)
     shell->listener.output_frame(output, time, shell->data);
@@ -524,7 +525,7 @@ static void _frame(void *data, struct vt_shell_output_v1 *proxy, uint32_t time) 
 
 static void _remove_output(void *data, struct vt_shell_output_v1 *proxy) {
   (void)proxy;
-  struct vt_output_t *output = data;
+  struct vt_output_t  *output = data;
   struct vt_session_t *shell = output->shell;
   if (shell->listener.output_removed)
     shell->listener.output_removed(output, shell->data);
@@ -1250,7 +1251,7 @@ void vt_binding_destroy(struct vt_binding_t *binding) {
   free(binding);
 }
 
-struct vt_output_t *vt_get_next_output(const struct vt_state_t *state,
+struct vt_output_t *vt_get_next_output(const struct vt_state_t  *state,
                                        const struct vt_output_t *after) {
   if (!state || !_can_control(state->session)) {
     if (!state)
@@ -1266,7 +1267,7 @@ struct vt_output_t *vt_get_next_output(const struct vt_state_t *state,
   }
 
   const struct wl_list *link = after ? after->link.next : shell->outputs.next;
-  struct vt_output_t *output;
+  struct vt_output_t   *output;
   return link == &shell->outputs ? NULL : wl_container_of(link, output, link);
 }
 
@@ -1300,9 +1301,9 @@ struct wl_surface *vt_output_get_surface(struct vt_output_t *output) {
 
 bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer) {
   uint32_t serial = output ? output->damage_serial : 0;
-  return vt_output_present_damage(output, buffer, serial,
-                                  serial ? output->damage.data : NULL,
-                                  serial ? output->damage.size / sizeof(struct vt_geometry_t) : 0);
+  return vt_output_present_damage(
+      output, buffer, serial, serial ? output->damage.data : NULL,
+      serial ? output->damage.size / sizeof(struct vt_geometry_t) : 0);
 }
 
 bool vt_output_damage(struct vt_output_t *output, struct vt_geometry_t rect) {
@@ -1311,7 +1312,8 @@ bool vt_output_damage(struct vt_output_t *output, struct vt_geometry_t rect) {
     return false;
   }
 
-  vt_shell_output_v1_damage(output->proxy, rect.x, rect.y, rect.width, rect.height);
+  vt_shell_output_v1_damage(output->proxy, rect.x, rect.y, rect.width,
+                            rect.height);
   return true;
 }
 
@@ -1326,9 +1328,9 @@ bool vt_output_ack_damage(struct vt_output_t *output, uint32_t serial) {
   return true;
 }
 
-bool vt_output_present_damage(struct vt_output_t *output, struct wl_buffer *buffer,
-                              uint32_t serial, const struct vt_geometry_t *rects,
-                              size_t count) {
+bool vt_output_present_damage(struct vt_output_t *output,
+                              struct wl_buffer *buffer, uint32_t serial,
+                              const struct vt_geometry_t *rects, size_t count) {
   if (!output || (serial && (!buffer || serial != output->damage_serial)) ||
       (rects && !count)) {
     errno = EINVAL;
@@ -1345,12 +1347,13 @@ bool vt_output_present_damage(struct vt_output_t *output, struct wl_buffer *buff
   wl_surface_attach(surface, buffer, 0, 0);
   if (!buffer)
     output->damage_serial = 0;
-  else if (!rects || wl_surface_get_version(surface) < WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
+  else if (!rects || wl_surface_get_version(surface) <
+                         WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
     wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
   else {
     for (size_t i = 0; i < count; i++)
-      wl_surface_damage_buffer(surface, rects[i].x, rects[i].y,
-                               rects[i].width, rects[i].height);
+      wl_surface_damage_buffer(surface, rects[i].x, rects[i].y, rects[i].width,
+                               rects[i].height);
   }
 
   wl_surface_commit(surface);
@@ -1375,12 +1378,14 @@ bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags) {
   return true;
 }
 
-bool vt_window_set_opaque_region(struct vt_window_t *window,
-                                 const struct vt_geometry_t *rects, size_t count) {
+bool vt_window_set_opaque_region(struct vt_window_t         *window,
+                                 const struct vt_geometry_t *rects,
+                                 size_t                      count) {
   if (!_can_control(window ? window->shell : NULL))
     return false;
 
-  if (vt_shell_window_v1_get_version(window->proxy) < 5 || !window->shell->compositor) {
+  if (vt_shell_window_v1_get_version(window->proxy) < 5 ||
+      !window->shell->compositor) {
     errno = ENOTSUP;
     return false;
   }
@@ -1406,7 +1411,8 @@ bool vt_window_set_opaque_region(struct vt_window_t *window,
       return false;
 
     for (size_t i = 0; i < count; i++)
-      wl_region_add(region, rects[i].x, rects[i].y, rects[i].width, rects[i].height);
+      wl_region_add(region, rects[i].x, rects[i].y, rects[i].width,
+                    rects[i].height);
   }
 
   vt_shell_window_v1_set_opaque_region(window->proxy, region);
@@ -1416,7 +1422,8 @@ bool vt_window_set_opaque_region(struct vt_window_t *window,
   return true;
 }
 
-bool vt_window_set_projection(struct vt_window_t *window, struct vt_geometry_t bounds) {
+bool vt_window_set_projection(struct vt_window_t  *window,
+                              struct vt_geometry_t bounds) {
   if (!_can_control(window ? window->shell : NULL))
     return false;
 

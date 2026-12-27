@@ -60,28 +60,32 @@ struct vt_session_t {
 };
 
 struct vt_output_t {
-  struct vt_session_t *shell;
+  struct vt_session_t       *shell;
   struct vt_shell_output_v1 *proxy;
-  struct wl_surface *surface;
-  struct wl_list link;
-  struct vt_geometry_t geometry;
-  uint32_t width, height, damage_serial;
-  struct wl_array damage;
-  bool tracking;
+  struct wl_surface         *surface;
+  struct wl_list             link;
+  struct vt_geometry_t       geometry;
+  uint32_t                   width, height, damage_serial;
+  struct wl_array            damage;
+  bool                       tracking;
 };
 
 struct vt_window_t {
-  void *data;
-  struct vt_session_t       *shell;
-  struct vt_shell_window_v1 *proxy;
-  struct vt_window_info_v1  *info;
-  char                      *identifier, *title, *app_id;
-  struct wl_list             link, history, surfaces;
+  void                        *data;
+  struct vt_session_t         *shell;
+  struct vt_shell_window_v1   *proxy;
+  struct vt_window_info_v1    *info;
+  char                        *identifier, *title, *app_id;
+  struct wl_list               link, history, surfaces;
   struct vt_surface_stream_v1 *stream;
-  struct vt_geometry_t       geometry;
-  enum vt_window_mode_t      mode;
-  bool                       minimized, announced;
+  struct vt_geometry_t         geometry;
+  enum vt_window_mode_t        mode;
+  bool                         minimized, announced;
 };
 
 __attribute__((visibility("hidden"))) void
 vt_surface_finish(struct vt_window_t *window);
+
+__attribute__((visibility("hidden"))) bool
+vt_buffer_follows(const struct vt_buffer_t *buffer,
+                  const struct vt_buffer_t *previous);

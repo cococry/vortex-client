@@ -174,7 +174,8 @@ struct vt_listener_t {
   /* Receive a completed batch. Serial zero marks the initial snapshot. */
   void (*done)(uint32_t serial, void *data);
 
-  /* Receive an output on first discovery and whenever its configuration changes. */
+  /* Receive an output on first discovery and whenever its configuration
+   * changes. */
   void (*output_configured)(struct vt_output_t *output, void *data);
 
   /* Drop references to the output before returning. */
@@ -191,8 +192,9 @@ struct vt_listener_t {
 
   /* Subscribe to all window surfaces and receive changes after initial content.
    * A closed surface is removed from iteration before this callback. */
-  void (*surface_changed)(struct vt_window_t *window, struct vt_surface_t *surface,
-                          bool closed, void *data);
+  void (*surface_changed)(struct vt_window_t  *window,
+                          struct vt_surface_t *surface, bool closed,
+                          void *data);
 
   /* Track visible desktop damage on custom outputs. Receives output pixel
    * rectangles after the relevant surface updates. The array is borrowed
@@ -266,8 +268,9 @@ struct vt_window_t *vt_get_pointer_window(const struct vt_state_t *state);
 struct vt_window_t *vt_get_recent_window(const struct vt_state_t  *state,
                                          const struct vt_window_t *after);
 
-/* Return the next shell output, starting with NULL. Read-only clients get EPERM. */
-struct vt_output_t *vt_get_next_output(const struct vt_state_t *state,
+/* Return the next shell output, starting with NULL. Read-only clients get
+ * EPERM. */
+struct vt_output_t *vt_get_next_output(const struct vt_state_t  *state,
                                        const struct vt_output_t *after);
 
 /* Return the output rectangle in global logical pixels. */
@@ -295,12 +298,13 @@ bool vt_output_damage(struct vt_output_t *output, struct vt_geometry_t rect);
 /* Present a frame with explicit output pixel damage and a batch serial.
  * Use the serial from the frame you drew, or zero to leave a batch pending.
  * Pass NULL for rects to damage the whole output. */
-bool vt_output_present_damage(struct vt_output_t *output, struct wl_buffer *buffer,
-                              uint32_t serial, const struct vt_geometry_t *rects,
-                              size_t count);
+bool vt_output_present_damage(struct vt_output_t *output,
+                              struct wl_buffer *buffer, uint32_t serial,
+                              const struct vt_geometry_t *rects, size_t count);
 
 /* Acknowledge a batch on the next output surface commit.
- * Use this before swapping a graphics surface instead of vt_output_present(). */
+ * Use this before swapping a graphics surface instead of vt_output_present().
+ */
 bool vt_output_ack_damage(struct vt_output_t *output, uint32_t serial);
 
 /* Request one output_frame callback. Multiple pending requests coalesce. */
@@ -322,12 +326,14 @@ bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags);
  * Rectangles are relative to the window's logical top left and can extend
  * outside it. Pass NULL and zero to restore the application's coverage, or
  * a non-NULL pointer and zero for empty coverage. The array is copied. */
-bool vt_window_set_opaque_region(struct vt_window_t *window,
-                                 const struct vt_geometry_t *rects, size_t count);
+bool vt_window_set_opaque_region(struct vt_window_t         *window,
+                                 const struct vt_geometry_t *rects,
+                                 size_t                      count);
 
 /* Stage projected bounds in global logical pixels for a custom window tree.
  * Pass an empty rectangle to restore ordinary placement and damage. */
-bool vt_window_set_projection(struct vt_window_t *window, struct vt_geometry_t bounds);
+bool vt_window_set_projection(struct vt_window_t  *window,
+                              struct vt_geometry_t bounds);
 
 /* Associate local data with a window for its lifetime. The caller owns it. */
 void vt_window_set_data(struct vt_window_t *window, void *data);
@@ -434,21 +440,22 @@ enum vt_surface_role_t {
 
 /* Describe one borrowed buffer. All file descriptors belong to the lease.
  * SHM has one sealed plane and a byte size. DMA-BUF uses DRM fourcc formats,
- * a modifier and up to four planes. Wait for acquire_fence when it is >= 0. */
+ * a modifier and up to four planes. You must wait for acquire_fence when it is
+ * >= 0. */
 struct vt_buffer_info_t {
-  bool dmabuf;
+  bool     dmabuf;
   uint32_t width, height, format, size, planes;
   uint64_t modifier;
   /* Cache DMA-BUF imports by this session-local ID. Zero for SHM. */
-  uint64_t storage_id;
-  int fds[4], acquire_fence;
-  uint32_t offsets[4], strides[4];
+  uint64_t             storage_id;
+  int                  fds[4], acquire_fence;
+  uint32_t             offsets[4], strides[4];
   struct vt_geometry_t damage;
 };
 
 /* Describe the source rectangle in transformed buffer pixels. */
 struct vt_surface_mapping_t {
-  double x, y, width, height;
+  double   x, y, width, height;
   uint32_t transform, alpha;
 };
 
@@ -457,7 +464,7 @@ struct vt_surface_mapping_t {
 bool vt_window_watch_surfaces(struct vt_window_t *window);
 
 /* Iterate a window's mapped surfaces, starting with NULL. */
-struct vt_surface_t *vt_get_next_surface(const struct vt_window_t *window,
+struct vt_surface_t *vt_get_next_surface(const struct vt_window_t  *window,
                                          const struct vt_surface_t *after);
 
 /* Return the parent surface, or NULL for the root. */
@@ -467,26 +474,30 @@ struct vt_surface_t *vt_surface_get_parent(const struct vt_surface_t *surface);
 enum vt_surface_role_t vt_surface_get_role(const struct vt_surface_t *surface);
 
 /* Return the surface rectangle in logical pixels relative to the window. */
-struct vt_geometry_t vt_surface_get_geometry(const struct vt_surface_t *surface);
+struct vt_geometry_t
+vt_surface_get_geometry(const struct vt_surface_t *surface);
 
 /* Return the stacking order within this window, lowest first. */
 uint32_t vt_surface_get_order(const struct vt_surface_t *surface);
 
 /* Return the current mapping from buffer pixels to the surface. */
-struct vt_surface_mapping_t vt_surface_get_mapping(const struct vt_surface_t *surface);
+struct vt_surface_mapping_t
+vt_surface_get_mapping(const struct vt_surface_t *surface);
 
 /* Return the latest borrowed buffer, or NULL before its first frame.
  * Retain it before dispatching more events if a GPU read is still pending. */
-struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface);
+struct vt_buffer_t vt_surface_get_buffer(const struct vt_surface_t *surface);
 
 /* Retain a buffer until the caller finishes sampling it. */
 struct vt_buffer_t *vt_buffer_ref(struct vt_buffer_t *buffer);
 
 /* Return the read-only description of a retained or borrowed buffer. */
-const struct vt_buffer_info_t *vt_buffer_get_info(const struct vt_buffer_t *buffer);
+const struct vt_buffer_info_t *
+vt_buffer_get_info(const struct vt_buffer_t *buffer);
 
 /* Add a sync file for a GPU read. The caller retains ownership of the FD. */
 bool vt_buffer_add_release_fence(struct vt_buffer_t *buffer, int fence);
 
-/* Drop one retained reference. Release outstanding references before state teardown. */
+/* Drop one retained reference. Release outstanding references before state
+ * teardown. */
 void vt_buffer_unref(struct vt_buffer_t *buffer);

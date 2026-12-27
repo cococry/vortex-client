@@ -1,0 +1,7 @@
+option(
+  'modules',
+  type: 'array',
+  choices: ['render'],
+  value: [],
+  description: 'Optional Vortex client modules to compile and install'
+)
