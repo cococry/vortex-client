@@ -23,8 +23,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "internal.h"
-#include "vt-shell-v1-client-protocol.h"
 #include "vt-surface-v1-client-protocol.h"
+
+#include "vt-shell-v1-client-protocol.h"
 #include "vt-window-list-v1-client-protocol.h"
 #include <errno.h>
 #include <stdatomic.h>
