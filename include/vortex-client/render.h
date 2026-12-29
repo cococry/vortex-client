@@ -134,9 +134,10 @@ struct vt_render_shell_t;
  * instead and manage presentation yourself. */
 struct vt_render_shell_t *vt_render_shell_init(struct vt_state_t *state);
 
-/* One output frame. Pass the serial from output_damage, or zero when
- * there is no batch to acknowledge. Supply your damage in output
- * pixels, or NULL for a full redraw.
+/* Leave serial and damage zeroed to use the output's pending damage
+ * automatically. The first frame and reconfiguration get a full redraw.
+ * To handle damage explicitly, pass the batch serial and your damage in
+ * output pixels, or NULL for a full redraw of that batch.
  * The callbacks and damage storage are borrowed for vt_render_frame().
  *
  * Use prepare to import the buffers you will sample with vt_render_import().

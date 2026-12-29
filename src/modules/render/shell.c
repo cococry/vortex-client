@@ -542,7 +542,26 @@ static bool _render_frame(struct vt_render_shell_t       *r,
     return false;
   }
 
-  struct rn_state_t *rn = r->runara;
+  struct rn_state_t        *rn = r->runara;
+  struct vt_output_t       *output = target->output;
+  uint32_t                  serial = frame->serial;
+  const struct rn_damage_t *damage = frame->damage;
+  struct rn_damage_t        batch;
+
+  if (!serial && !damage && output->damage_serial) {
+    serial = output->damage_serial;
+
+    if (output->active && !output->redraw) {
+      /* both use x, y, width, height in output pixels */
+      _Static_assert(sizeof(struct vt_geometry_t) ==
+                         sizeof(struct rn_damage_rect_t),
+                     "incompatible damage rectangles");
+      batch.rects = output->damage.data;
+      batch.count = output->damage.size / sizeof(*batch.rects);
+      damage = &batch;
+    }
+  }
+
   r->prepared = true;
 
   /* only Vulkan knows the acquired image's repair region during prepare.
@@ -551,24 +570,25 @@ static bool _render_frame(struct vt_render_shell_t       *r,
       !frame->prepare(r->imports, false, frame->data))
     return false;
 
-  if (rn_set_frame_damage(rn, frame->damage) != RN_OK || rn_begin(rn) != RN_OK)
+  if (rn_set_frame_damage(rn, damage) != RN_OK || rn_begin(rn) != RN_OK)
     return false;
 
   bool ok = r->prepared && frame->draw(rn, frame->data);
 
   /* the window system swap commits the buffer, so ack before rn_end */
-  if (ok && !r->external && frame->serial && !rn_frame_skipped(rn))
-    ok = vt_output_ack_damage(target->output, frame->serial);
+  if (ok && !r->external && serial && !rn_frame_skipped(rn))
+    ok = vt_output_ack_damage(output, serial);
 
   if (rn_end(rn) != RN_OK || !ok || rn_frame_skipped(rn))
     return false;
 
 #ifdef VT_HAS_VULKAN
   if (r->external)
-    return _present_slot(r, target, frame->serial,
-                         frame->serial && frame->damage);
+    return _present_slot(r, target, serial, serial && damage);
 #endif
 
+  output->active = true;
+  output->redraw = false;
   return true;
 }
 
@@ -605,6 +625,9 @@ bool vt_render_frame(struct vt_render_shell_t *r, struct vt_output_t *output,
     errno = EINVAL;
     return false;
   }
+
+  if (!output->tracking && !frame->damage)
+    _vt_output_track_damage(output);
 
   struct vt_render_target_t *target = output->target;
   if (!target)

@@ -69,12 +69,15 @@ struct vt_output_t {
   struct vt_geometry_t       geometry;
   uint32_t                   width, height, damage_serial;
   struct wl_array            damage;
-  bool                       tracking;
+  bool                       tracking, active, redraw;
 
   /* the optional render module owns this until resize or removal */
   struct vt_render_target_t *target;
   void (*destroy_target)(struct vt_render_target_t *target);
 };
+
+__attribute__((visibility("hidden"))) bool
+_vt_output_track_damage(struct vt_output_t *output);
 
 struct vt_window_t {
   void                        *data;

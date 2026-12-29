@@ -25,6 +25,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/select.h>
 
 struct wl_display;
 struct wl_output;
@@ -204,11 +205,12 @@ struct vt_listener_t {
                         void *data);
 };
 
-/* Subscribe to window events and copy the listener.
- * Call once per state. Only a state started with vt_state_init() claims the
- * shell role. Dispatch until done(0) for the initial snapshot. Read-only
- * discovery is asynchronous. A missing global is reported as ENOTSUP by
- * vt_poll() or vt_dispatch(). Returns false and sets errno on setup failure. */
+/* Subscribe to window events.
+ * Call once per state. A shell state started with vt_state_init() will claimthe
+ * shell role.
+ *
+ * A missing global is reported as ENOTSUP during
+ * dispatch. Returns false and sets errno on setup failure. */
 bool vt_set_listener(struct vt_state_t          *state,
                      const struct vt_listener_t *listener, void *data);
 
@@ -219,7 +221,7 @@ int vt_get_fd(const struct vt_state_t *state);
  * Watch for POLLIN and, when a write is needed, POLLOUT. */
 short vt_get_poll_events(const struct vt_state_t *state);
 
-/* By default vt_poll() and vt_dispatch() automatically commit staged shell
+/* By default the event functions automatically commit staged shell
  * requests together. Changes made while a commit is in flight wait for its done
  * event.
  *
@@ -227,10 +229,21 @@ short vt_get_poll_events(const struct vt_state_t *state);
  * with vt_commit(). */
 void vt_set_auto_commit(struct vt_state_t *state, bool enabled);
 
+/* Flush requests and invoke callbacks on the calling thread, waiting if
+ * no events are queued.
+ *
+ * Pass NULL to *mask to keep the current signal mask or another mask to use
+ * during the wait. 
+ *
+ * Returns the event count, 0 on interruption or write
+ * readiness alone, or -1 on failure. Attached displays use the host's event
+ * loop. */
+int vt_handle_events(struct vt_state_t *state, const sigset_t *mask);
+
 /* Process available events without waiting for input.
  * Call before drawing or when the display fd is ready. Returns the number of
  * dispatched events or -1 on failure. Callbacks are invoked on the calling
- * thread*/
+ * thread. */
 int vt_poll(struct vt_state_t *state);
 
 /* Wait for Wayland events and invoke callbacks on the calling thread.
@@ -294,6 +307,14 @@ struct vt_geometry_t vt_output_get_geometry(const struct vt_output_t *output);
 void vt_output_get_size(const struct vt_output_t *output, uint32_t *width,
                         uint32_t *height);
 
+/* A configured output needs a first frame, a repaint after configuration
+ * changes, or a frame for outstanding damage. */
+bool vt_output_needs_redraw(const struct vt_output_t *output);
+
+/* Restore built-in composition on a given output. Returns true if an active
+ * output was handed back to builtin composition. */
+bool vt_output_hand_back(struct vt_output_t *output);
+
 /* Create or retrieve the output's borrowed Wayland surface.
  * Use this for custom damage, explicit synchronization or a graphics swapchain.
  * A non-null buffer takes over the output on wl_surface.commit. */
@@ -327,7 +348,7 @@ bool vt_output_present_buffer(struct vt_output_t *output,
 bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer);
 
 /* Add a shell-owned region to the next damage batch in output pixels.
- * Requires an output_damage listener and an active custom output. */
+ * Requires an active output with damage tracking enabled. */
 bool vt_output_damage(struct vt_output_t *output, struct vt_geometry_t rect);
 
 /* Present a frame with explicit output pixel damage and a batch serial.

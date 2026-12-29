@@ -20,7 +20,7 @@
  * SOFTWARE.
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "internal.h"
 #include "vt-keybinds-v1-client-protocol.h"
@@ -77,6 +77,8 @@ static bool _can_control(const struct vt_session_t *shell);
 static bool _commit_ready(const struct vt_state_t *state);
 static int  _flush(struct vt_state_t *state);
 static int  _dispatch_pending(struct vt_state_t *state);
+static int  _handle_events(struct vt_state_t *state, bool wait,
+                           const sigset_t *mask);
 static void _global(void *data, struct wl_registry *registry, uint32_t name,
                     const char *interface, uint32_t version);
 static void _global_remove(void *data, struct wl_registry *registry,
@@ -394,6 +396,65 @@ static int _dispatch_pending(struct vt_state_t *state) {
   return result;
 }
 
+static int _handle_events(struct vt_state_t *state, bool wait,
+                          const sigset_t *mask) {
+  if (!state || (wait && state->borrowed)) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  if (state->borrowed)
+    return _dispatch_pending(state);
+
+  int count = 0;
+  while (wl_display_prepare_read(state->display) < 0) {
+    if (errno != EAGAIN)
+      return -1;
+
+    int result = _dispatch_pending(state);
+    if (result < 0)
+      return -1;
+
+    count += result;
+  }
+
+  if (_flush(state) < 0) {
+    wl_display_cancel_read(state->display);
+    return -1;
+  }
+
+  struct pollfd fd = {.fd = vt_get_fd(state),
+                      .events = vt_get_poll_events(state)};
+  /* an EGL or WSI read may have queued callbacks before we got here */
+  const struct timespec now = {0};
+  int result = ppoll(&fd, 1, wait && !count ? NULL : &now, mask);
+
+  if (result <= 0 || !(fd.revents & (POLLIN | POLLERR | POLLHUP))) {
+    wl_display_cancel_read(state->display);
+    if (result < 0 && errno != EINTR)
+      return -1;
+
+    if (fd.revents & POLLNVAL) {
+      errno = EBADF;
+      return -1;
+    }
+
+    if (fd.revents & POLLOUT && _flush(state) < 0)
+      return -1;
+
+    return count;
+  }
+
+  if (wl_display_read_events(state->display) < 0)
+    return -1;
+
+  result = _dispatch_pending(state);
+  if (result < 0 || _flush(state) < 0)
+    return -1;
+
+  return count + result;
+}
+
 static void _global(void *data, struct wl_registry *registry, uint32_t name,
                     const char *interface, uint32_t version) {
   struct vt_session_t *shell = data;
@@ -484,15 +545,9 @@ static void _output(void *data, struct vt_shell_v1 *proxy,
   output->proxy = handle;
   wl_list_insert(shell->outputs.prev, &output->link);
   vt_shell_output_v1_add_listener(handle, &output_listener, output);
-  if (shell->listener.output_damage) {
-    if (vt_shell_v1_get_version(proxy) < 4) {
-      shell->error = ENOTSUP;
-      return;
-    }
 
-    output->tracking = true;
-    vt_shell_output_v1_track_damage(handle);
-  }
+  if (shell->listener.output_damage && !_vt_output_track_damage(output))
+    shell->error = ENOTSUP;
 }
 
 static void _target_buffer(void *data, struct vt_shell_buffers_v1 *set,
@@ -540,6 +595,7 @@ static void _configure(void *data, struct vt_shell_output_v1 *proxy, int32_t x,
   struct vt_session_t *shell = output->shell;
   output->damage_serial = 0;
   output->damage.size = 0;
+  output->redraw = true;
   output->geometry = (struct vt_geometry_t){x, y, width, height};
   if (output->target && (output->width != pixel_width ||
                          output->height != pixel_height))
@@ -562,6 +618,10 @@ static void _damage(void *data, struct vt_shell_output_v1 *proxy,
     return;
   }
 
+  /* a batch sent before we handed the output back can still arrive */
+  if (!output->active && !shell->listener.output_damage)
+    return;
+
   output->damage.size = 0;
   void *dest = wl_array_add(&output->damage, rectangles->size);
   if (!dest) {
@@ -571,9 +631,11 @@ static void _damage(void *data, struct vt_shell_output_v1 *proxy,
 
   memcpy(dest, rectangles->data, rectangles->size);
   output->damage_serial = serial;
-  shell->listener.output_damage(output, serial, rectangles->data,
-                                rectangles->size / sizeof(struct vt_geometry_t),
-                                shell->data);
+
+  if (shell->listener.output_damage)
+    shell->listener.output_damage(
+        output, serial, rectangles->data,
+        rectangles->size / sizeof(struct vt_geometry_t), shell->data);
 }
 
 static void _frame(void *data, struct vt_shell_output_v1 *proxy,
@@ -990,59 +1052,12 @@ void vt_set_auto_commit(struct vt_state_t *state, bool enabled) {
     state->session->manual_commit = !enabled;
 }
 
+int vt_handle_events(struct vt_state_t *state, const sigset_t *mask) {
+  return _handle_events(state, true, mask);
+}
+
 int vt_poll(struct vt_state_t *state) {
-  if (!state) {
-    errno = EINVAL;
-    return -1;
-  }
-
-  if (state->borrowed)
-    return _dispatch_pending(state);
-
-  int count = 0;
-  while (wl_display_prepare_read(state->display) < 0) {
-    if (errno != EAGAIN)
-      return -1;
-
-    int result = _dispatch_pending(state);
-    if (result < 0)
-      return -1;
-
-    count += result;
-  }
-
-  if (_flush(state) < 0) {
-    wl_display_cancel_read(state->display);
-    return -1;
-  }
-
-  struct pollfd fd = {.fd = vt_get_fd(state),
-                      .events = vt_get_poll_events(state)};
-  int           result = poll(&fd, 1, 0);
-  if (result <= 0 || !(fd.revents & (POLLIN | POLLERR | POLLHUP))) {
-    wl_display_cancel_read(state->display);
-    if (result < 0 && errno != EINTR)
-      return -1;
-
-    if (fd.revents & POLLNVAL) {
-      errno = EBADF;
-      return -1;
-    }
-
-    if (fd.revents & POLLOUT && _flush(state) < 0)
-      return -1;
-
-    return count;
-  }
-
-  if (wl_display_read_events(state->display) < 0)
-    return -1;
-
-  result = _dispatch_pending(state);
-  if (result < 0 || _flush(state) < 0)
-    return -1;
-
-  return count + result;
+  return _handle_events(state, false, NULL);
 }
 
 int vt_dispatch(struct vt_state_t *state) {
@@ -1392,6 +1407,29 @@ void vt_output_get_size(const struct vt_output_t *output, uint32_t *width,
     *height = output ? output->height : 0;
 }
 
+bool _vt_output_track_damage(struct vt_output_t *output) {
+  if (output->tracking)
+    return true;
+
+  if (vt_shell_v1_get_version(output->shell->proxy) < 4)
+    return false;
+
+  vt_shell_output_v1_track_damage(output->proxy);
+  output->tracking = true;
+  return true;
+}
+
+bool vt_output_needs_redraw(const struct vt_output_t *output) {
+  return output && output->width && output->height &&
+         output->geometry.width > 0 && output->geometry.height > 0 &&
+         (!output->active || output->redraw || output->damage_serial);
+}
+
+bool vt_output_hand_back(struct vt_output_t *output) {
+  return output && output->active &&
+         vt_output_present_damage(output, NULL, 0, NULL, 0);
+}
+
 struct wl_surface *vt_output_get_surface(struct vt_output_t *output) {
   if (!output || !output->shell->compositor) {
     errno = output ? ENOTSUP : EINVAL;
@@ -1474,11 +1512,13 @@ bool vt_output_present_buffer(struct vt_output_t *output,
 
   vt_shell_output_v1_present(output->proxy, serial, buffer, fd);
   output->damage_serial = 0;
+  output->active = true;
+  output->redraw = false;
   return true;
 }
 
 bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer) {
-  uint32_t serial = output ? output->damage_serial : 0;
+  uint32_t serial = output && buffer ? output->damage_serial : 0;
   return vt_output_present_damage(
       output, buffer, serial, serial ? output->damage.data : NULL,
       serial ? output->damage.size / sizeof(struct vt_geometry_t) : 0);
@@ -1535,6 +1575,8 @@ bool vt_output_present_damage(struct vt_output_t *output,
   }
 
   wl_surface_commit(surface);
+  output->active = buffer != NULL;
+  output->redraw = false;
   return true;
 }
 
