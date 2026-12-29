@@ -33,6 +33,7 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -83,6 +84,16 @@ static void _window(void *data, struct vt_shell_v1 *proxy,
                     struct vt_shell_window_v1 *handle);
 static void _output(void *data, struct vt_shell_v1 *proxy,
                     struct vt_shell_output_v1 *handle);
+struct target_set_t {
+  struct vt_output_buffer_t *buffers;
+  unsigned                   count;
+  bool                       done, failed;
+};
+
+static void _target_buffer(void *data, struct vt_shell_buffers_v1 *set,
+                           struct wl_buffer *buffer, int fd, uint32_t format,
+                           uint32_t hi, uint32_t lo, struct wl_array *layout);
+static void _targets_done(void *data, struct vt_shell_buffers_v1 *set);
 static void _configure(void *data, struct vt_shell_output_v1 *proxy, int32_t x,
                        int32_t y, int32_t width, int32_t height,
                        uint32_t pixel_width, uint32_t pixel_height);
@@ -409,7 +420,7 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
 
   if (!strcmp(interface, vt_shell_v1_interface.name) && !shell->proxy) {
     shell->proxy = wl_registry_bind(registry, name, &vt_shell_v1_interface,
-                                    version < 7 ? version : 7);
+                                    version < 8 ? version : 8);
     if (shell->proxy)
       vt_shell_v1_add_listener(shell->proxy, &shell_listener, shell);
     else
@@ -475,6 +486,43 @@ static void _output(void *data, struct vt_shell_v1 *proxy,
   }
 }
 
+static void _target_buffer(void *data, struct vt_shell_buffers_v1 *set,
+                           struct wl_buffer *buffer, int fd, uint32_t format,
+                           uint32_t hi, uint32_t lo, struct wl_array *layout) {
+  (void)set;
+  struct target_set_t *targets = data;
+  uint32_t            *planes = layout->data;
+
+  if (targets->count >= 3 || !layout->size ||
+      layout->size > 8 * sizeof(uint32_t) ||
+      layout->size % (2 * sizeof(uint32_t))) {
+    targets->failed = true;
+    wl_buffer_destroy(buffer);
+    close(fd);
+    return;
+  }
+
+  wl_proxy_set_queue((struct wl_proxy *)buffer, NULL);
+  struct vt_output_buffer_t *target = &targets->buffers[targets->count++];
+  *target = (struct vt_output_buffer_t){.buffer = buffer,
+                                        .fd = fd,
+                                        .format = format,
+                                        .modifier = ((uint64_t)hi << 32) | lo,
+                                        .planes = layout->size /
+                                                  (2 * sizeof(uint32_t))};
+
+  for (uint32_t i = 0; i < target->planes; i++) {
+    target->offsets[i] = planes[2 * i];
+    target->strides[i] = planes[2 * i + 1];
+  }
+}
+
+static void _targets_done(void *data, struct vt_shell_buffers_v1 *set) {
+  (void)set;
+  struct target_set_t *targets = data;
+  targets->done = true;
+}
+
 static void _configure(void *data, struct vt_shell_output_v1 *proxy, int32_t x,
                        int32_t y, int32_t width, int32_t height,
                        uint32_t pixel_width, uint32_t pixel_height) {
@@ -484,6 +532,10 @@ static void _configure(void *data, struct vt_shell_output_v1 *proxy, int32_t x,
   output->damage_serial = 0;
   output->damage.size = 0;
   output->geometry = (struct vt_geometry_t){x, y, width, height};
+  if (output->target && (output->width != pixel_width ||
+                         output->height != pixel_height))
+    output->destroy_target(output->target);
+
   output->width = pixel_width;
   output->height = pixel_height;
   if (shell->listener.output_configured)
@@ -535,6 +587,9 @@ static void _remove_output(void *data, struct vt_shell_output_v1 *proxy) {
 }
 
 static void _destroy_output(struct vt_output_t *output) {
+  if (output->target)
+    output->destroy_target(output->target);
+
   wl_list_remove(&output->link);
   wl_array_release(&output->damage);
   vt_shell_output_v1_destroy(output->proxy);
@@ -1298,6 +1353,76 @@ struct wl_surface *vt_output_get_surface(struct vt_output_t *output) {
   }
 
   return output->surface;
+}
+
+bool vt_output_allocate_buffers(struct vt_output_t       *output,
+                                struct vt_output_buffer_t buffers[3]) {
+  if (!output || !buffers || vt_shell_v1_get_version(output->shell->proxy) < 8)
+    return false;
+
+  struct wl_display *display =
+      wl_proxy_get_display((struct wl_proxy *)output->proxy);
+  struct wl_event_queue *queue = wl_display_create_queue(display);
+
+  if (!queue)
+    return false;
+
+  struct vt_shell_output_v1 *wrapper = wl_proxy_create_wrapper(output->proxy);
+
+  if (!wrapper) {
+    wl_event_queue_destroy(queue);
+    return false;
+  }
+
+  wl_proxy_set_queue((struct wl_proxy *)wrapper, queue);
+  struct vt_shell_buffers_v1 *set =
+      vt_shell_output_v1_get_buffers(wrapper, output->width, output->height);
+  wl_proxy_wrapper_destroy(wrapper);
+  struct target_set_t targets = {.buffers = buffers};
+
+  if (set) {
+    static const struct vt_shell_buffers_v1_listener listener = {
+        .buffer = _target_buffer, .done = _targets_done};
+    vt_shell_buffers_v1_add_listener(set, &listener, &targets);
+
+    if (wl_display_roundtrip_queue(display, queue) < 0)
+      targets.failed = true;
+
+    vt_shell_buffers_v1_destroy(set);
+  }
+
+  wl_event_queue_destroy(queue);
+
+  if (targets.done && !targets.failed && targets.count == 3)
+    return true;
+
+  for (unsigned i = 0; i < targets.count; i++) {
+    wl_buffer_destroy(buffers[i].buffer);
+    close(buffers[i].fd);
+  }
+
+  return false;
+}
+
+bool vt_output_set_render_fence(struct vt_output_t *output, int fd) {
+  if (!output || !output->surface || fd < 0 ||
+      vt_shell_v1_get_version(output->shell->proxy) < 8)
+    return false;
+
+  vt_shell_output_v1_set_render_fence(output->proxy, fd);
+  return true;
+}
+
+bool vt_output_present_buffer(struct vt_output_t *output,
+                              struct wl_buffer *buffer, uint32_t serial,
+                              int fd) {
+  if (!output || !buffer || !serial || serial != output->damage_serial ||
+      fd < 0 || vt_shell_v1_get_version(output->shell->proxy) < 8)
+    return false;
+
+  vt_shell_output_v1_present(output->proxy, serial, buffer, fd);
+  output->damage_serial = 0;
+  return true;
 }
 
 bool vt_output_present(struct vt_output_t *output, struct wl_buffer *buffer) {

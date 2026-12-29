@@ -112,6 +112,10 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
                              struct vt_buffer_t       *buffer,
                              struct vt_render_image_t *out);
 
+/* Borrow the latest submission's sync file until the next submission or
+ * teardown. A negative *fd means rendering has already completed. */
+bool vt_render_get_fence(struct vt_render_t *renderer, int *fd);
+
 /* Release the image handle and its buffer lease between frames.
  * Cached textures can remain resident until eviction or vt_render_fini().
  * Call before destroying the renderer or closing the Vortex connection.
@@ -119,3 +123,61 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
  * Releasing an empty handle is a no-op.
  */
 bool vt_render_release(struct vt_render_image_t *image);
+
+struct vt_render_shell_t;
+
+/* Create a shell renderer on the Vortex connection. The render module owns
+ * the output buffers, graphics context and runara state. The same runara state
+ * is used for imports and drawing on every output. 
+ *
+ * For an existing Runara state or a custom engine, use vt_render_init()
+ * instead and manage presentation yourself. */
+struct vt_render_shell_t *vt_render_shell_init(struct vt_state_t *state);
+
+/* One output frame. Pass the serial from output_damage, or zero when
+ * there is no batch to acknowledge. Supply your damage in output
+ * pixels, or NULL for a full redraw.
+ * The callbacks and damage storage are borrowed for vt_render_frame().
+ *
+ * Use prepare to import the buffers you will sample with vt_render_import().
+ * When repair_known is true, rn_damage_intersects() on the renderer's
+ * Runara state can skip views outside the repair region. Otherwise prepare
+ * all visible views. Leave prepare NULL if there is nothing to import.
+ * The renderer and Runara state belong to the shell renderer.
+ *
+ * Draw with the supplied Runara state. The module calls rn_begin() and
+ * rn_end() for you. Return false from either callback to report failure.
+ * Do not dispatch events or destroy the renderer from these callbacks. */
+struct vt_render_frame_t {
+  uint32_t                  serial;
+  const struct rn_damage_t *damage;
+  bool (*prepare)(struct vt_render_t *renderer, bool repair_known, void *data);
+  bool (*draw)(struct rn_state_t *state, void *data);
+  void *data;
+};
+
+/* Prepare, draw and present one frame. On false with errno == EAGAIN
+ * all output buffers are busy. Dispatch events and retry the same batch.
+ * The renderer handles output resize and removal. */
+bool vt_render_frame(struct vt_render_shell_t       *shell,
+                     struct vt_output_t             *output,
+                     const struct vt_render_frame_t *frame);
+
+/* Return true if presentation uses the shell's own output buffers.
+ * With managed Vulkan or EGL, the graphics driver may internally read
+ * Wayland events for buffer releases, presentation and swapchain management.
+ *
+ * With the shell managing its own output buffers, it is assumed that it
+ * exclusively reads the wayland socket. This allows it safely dispatch Wayland
+ * events immediately after ppoll() reports POLLIN, improving performance. */
+bool vt_render_shell_direct(const struct vt_render_shell_t *shell);
+
+/* Try the next presentation backend after a failed frame. Release all
+ * imported images and return the outputs to Vortex first. Returns false
+ * when no backend remains. */
+bool vt_render_shell_fallback(struct vt_render_shell_t *shell);
+
+/* Release the output targets and renderer before vt_state_fini().
+ * Release all imported images first. Returns false with EBUSY if any
+ * remain or a frame is in progress. */
+bool vt_render_shell_fini(struct vt_render_shell_t *shell);

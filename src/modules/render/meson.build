@@ -1,10 +1,10 @@
 runara_sp = subproject('runara', version: '>=5.8.0', default_options: ['backends=all'])
 runara_dep = runara_sp.get_variable('runara_dep')
 render_deps = [runara_dep]
-render_sources = files('render.c')
+render_sources = files('render.c', 'shell.c')
 render_args = []
 if runara_sp.get_variable('build_opengl')
-  dependency('egl', required: true)
+  render_deps += [dependency('egl'), dependency('wayland-egl')]
   render_args += '-DVT_HAS_OPENGL'
 endif
 if runara_sp.get_variable('build_vulkan')

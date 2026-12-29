@@ -285,6 +285,27 @@ void vt_output_get_size(const struct vt_output_t *output, uint32_t *width,
  * A non-null buffer takes over the output on wl_surface.commit. */
 struct wl_surface *vt_output_get_surface(struct vt_output_t *output);
 
+struct vt_output_buffer_t {
+  struct wl_buffer *buffer;
+  int               fd;
+  uint64_t          modifier;
+  uint32_t          format, planes, offsets[4], strides[4];
+};
+
+/* Allocate three scanout buffers at the current output size. On success
+ * the caller owns the descriptors and buffers. Reuse after wl_buffer.release.
+ * This performs one roundtrip on a private queue. */
+bool vt_output_allocate_buffers(struct vt_output_t       *output,
+                                struct vt_output_buffer_t buffers[3]);
+
+/* Pass a borrowed sync file before the next output DMA-BUF commit. */
+bool vt_output_set_render_fence(struct vt_output_t *output, int fd);
+
+/* Replace only the image for this damage batch. The fence is borrowed. */
+bool vt_output_present_buffer(struct vt_output_t *output,
+                              struct wl_buffer *buffer, uint32_t serial,
+                              int fd);
+
 /* Present a frame and acknowledge the latest damage batch.
  * Uses the batch's rectangles when tracking damage, otherwise damages the
  * entire output. Pass NULL to restore built-in composition.

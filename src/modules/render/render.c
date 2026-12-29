@@ -150,6 +150,8 @@ static rn_result_t _vk_import(struct vt_render_image_t      *out,
         .data = pixels,
         .opaque = info->format == WL_SHM_FORMAT_XRGB8888,
     };
+    /* upload SHM into the existing image with runara and provide damage region
+     * when available */
     return rn_vk_image_upload_shm(out->renderer->state, &desc, damage,
                                   damage ? 1 : 0, &out->image);
   }
@@ -163,9 +165,12 @@ static rn_result_t _vk_import(struct vt_render_image_t      *out,
       .acquire_fence_fd = info->acquire_fence,
       .premultiplied = true,
   };
+  /* build DMA-BUF desc from info */
   for (uint32_t i = 0; i < info->planes; i++)
     desc.planes[i] = (struct rn_vk_dmabuf_plane_t){
         info->fds[i], info->offsets[i], info->strides[i]};
+
+  /* import DMA-BUF into image */
   return rn_vk_image_from_dmabuf(out->renderer->state, &desc, &out->image);
 }
 #endif
@@ -187,9 +192,12 @@ static rn_result_t _gl_import(struct vt_render_image_t      *out,
         .acquire_fence_fd = info->acquire_fence,
         .premultiplied = true,
     };
+  /* build DMA-BUF desc from info */
     for (uint32_t i = 0; i < info->planes; i++)
       desc.planes[i] = (struct rn_gl_dmabuf_plane_t){
           info->fds[i], info->offsets[i], info->strides[i]};
+
+  /* import DMA-BUF into image */
     result = rn_gl_image_from_dmabuf(state, &desc, &out->image);
   } else {
     const struct rn_gl_shm_desc_t desc = {
@@ -200,9 +208,13 @@ static rn_result_t _gl_import(struct vt_render_image_t      *out,
         .data = pixels,
         .opaque = info->format == WL_SHM_FORMAT_XRGB8888,
     };
+    /* upload SHM into the existing image with runara and provide damage region
+     * when available */
     result = rn_gl_image_upload_shm(state, &desc, damage, damage ? 1 : 0,
                                     &out->image);
   }
+
+  /* get raw OpenGL texture ID */
   if (result == RN_OK)
     out->gl_texture = rn_gl_image_texture(state, &out->image);
   return result;
@@ -223,6 +235,10 @@ vt_render_init_impl(struct rn_state_t                *runara,
   wl_list_init(&renderer->cache);
   renderer->fence_fd = -1;
   renderer->owns_state = external != NULL;
+
+  /* when we already have a runara state, we use the present state for
+   * importing. if the application uses an external rendering engine, we
+   * initialize a runara context for importing only. */
   renderer->state = runara ? runara : rn_state_init_for_importing(external);
   if (!renderer->state) {
     free(renderer);
@@ -232,6 +248,7 @@ vt_render_init_impl(struct rn_state_t                *runara,
   renderer->backend = rn_state_get_backend(renderer->state);
 #ifdef VT_HAS_OPENGL
   if (renderer->backend == RN_RENDER_BACKEND_OPENGL &&
+      /* prepare caches EGL/OpenGL proc addresses for importing DMA-BUFs */
       rn_gl_prepare_imports(renderer->state) != RN_OK) {
     if (renderer->owns_state)
       rn_state_fini(renderer->state);
@@ -308,30 +325,14 @@ static bool _protect_reads(struct vt_render_image_t *image) {
   struct vt_render_t *renderer = image->renderer;
 #ifdef VT_HAS_VULKAN
   if (renderer->backend == RN_RENDER_BACKEND_VULKAN) {
-    uint64_t submitted, completed;
-    if (rn_vk_submission_status(renderer->state, &submitted, &completed) !=
-        RN_OK)
-      return false;
-    if (submitted == completed)
+    int fd;
+
+    if (vt_render_get_fence(renderer, &fd) &&
+        (fd < 0 || _release_fence(image->buffer, fd)))
       return true;
 
-    /* Runara exports each submission once. The same fence covers all of
-     * the leases sampled by that submission. */
-    if (renderer->fence_submission != submitted) {
-      if (renderer->fence_fd >= 0)
-        close(renderer->fence_fd);
-      renderer->fence_fd = -1;
-      if (rn_vk_export_render_fence(renderer->state, &renderer->fence_fd) ==
-          RN_OK)
-        renderer->fence_submission = submitted;
-    }
-    if (renderer->fence_submission == submitted &&
-        (renderer->fence_fd < 0 ||
-         _release_fence(image->buffer, renderer->fence_fd)))
-      return true;
-
-    /* Foreign devices may lack sync-file export. Wait only for this queue
-     * and preserve imports already queued for the next frame. */
+    /* TODO: FIX!!! foreign devices may lack sync-file export. Wait only for
+     * this queue and preserve imports already queued for the next frame. */
     struct rn_vk_native_handles_t handles;
     return rn_vk_get_native_handles(renderer->state, &handles) == RN_OK &&
            vkQueueWaitIdle(handles.graphics_queue) == VK_SUCCESS;
@@ -340,7 +341,9 @@ static bool _protect_reads(struct vt_render_image_t *image) {
 #ifdef VT_HAS_OPENGL
   int fd = rn_gl_export_release_fence(renderer->state);
   if (fd < 0)
-    return true; /* Runara finished the reads synchronously. */
+    return true; /* runara already finished the reads synchronously. */
+
+  /* wait for the release fence */
   bool ok = _release_fence(image->buffer, fd);
   if (!ok) {
     struct pollfd wait = {.fd = fd, .events = POLLIN};
@@ -357,7 +360,7 @@ static bool _protect_reads(struct vt_render_image_t *image) {
 #endif
 }
 
-static void _clear_image(struct vt_render_image_t *image) {
+static void _drop_image(struct vt_render_image_t *image) {
   struct vt_render_t    *renderer = image->renderer;
   struct cached_image_t *entry = _lookup(renderer, image->buffer);
   if (entry && entry->image.texture == image->image.texture)
@@ -366,6 +369,42 @@ static void _clear_image(struct vt_render_image_t *image) {
     rn_texture_release(renderer->state, &image->image);
   vt_buffer_unref(image->buffer);
   *image = (struct vt_render_image_t){0};
+}
+
+bool vt_render_get_fence(struct vt_render_t *renderer, int *fd) {
+#ifdef VT_HAS_VULKAN
+  uint64_t submitted, completed;
+
+  if (!renderer || !fd || renderer->backend != RN_RENDER_BACKEND_VULKAN ||
+      rn_vk_submission_status(renderer->state, &submitted, &completed) != RN_OK)
+    return false;
+
+  if (submitted == completed) {
+    *fd = -1;
+    return true;
+  }
+
+  /* the same submission protects both the output and all sampled leases */
+  if (renderer->fence_submission != submitted) {
+    if (renderer->fence_fd >= 0)
+      close(renderer->fence_fd);
+
+    renderer->fence_fd = -1;
+
+    if (rn_vk_export_render_fence(renderer->state, &renderer->fence_fd) !=
+        RN_OK)
+      return false;
+
+    renderer->fence_submission = submitted;
+  }
+
+  *fd = renderer->fence_fd;
+  return true;
+#else
+  (void)renderer;
+  (void)fd;
+  return false;
+#endif
 }
 
 bool vt_render_release(struct vt_render_image_t *image) {
@@ -385,7 +424,7 @@ bool vt_render_release(struct vt_render_image_t *image) {
     return false;
   }
   image->renderer->images--;
-  _clear_image(image);
+  _drop_image(image);
   return true;
 }
 
@@ -403,7 +442,8 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
 
   if (out->buffer == buffer) {
 #ifdef VT_HAS_VULKAN
-    /* Runara releases ownership of imported images after each submission. */
+    /* reaquire the dmabuf when vulkan is used because runara releases ownership
+     * of the images after each submission. */
     if (renderer->backend == RN_RENDER_BACKEND_VULKAN && info->dmabuf)
       return rn_vk_image_acquire_dmabuf(renderer->state, &out->image,
                                         info->acquire_fence);
@@ -418,10 +458,14 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
   bool                           reuse = old && !old->dmabuf && !info->dmabuf &&
                old->width == info->width && old->height == info->height &&
                old->format == info->format;
+
   /* Damage is relative to the preceding frame of this surface. */
   const struct vt_geometry_t rect = info->damage;
   const struct rn_box_u32_t  box = {rect.x, rect.y, rect.width, rect.height};
   const struct rn_box_u32_t *damage = NULL;
+
+  /* supply damage if the buffer has been reused and we are certain that the
+   * contents of the last frame have already been persisted. */
   if (reuse && vt_buffer_follows(buffer, out->buffer) && rect.x >= 0 &&
       rect.y >= 0 && rect.width > 0 && rect.height > 0 &&
       box.x + box.width <= info->width && box.y + box.height <= info->height)
@@ -434,10 +478,14 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
   struct cached_image_t *entry = _lookup(renderer, buffer);
   rn_result_t            result = RN_ERROR_INVALID_ARGUMENT;
   if (entry) {
+    /* this should not happen for cache hits. */
     if (entry->image.width != info->width ||
         entry->image.height != info->height)
       goto fail;
+
     next.image = entry->image;
+
+    /* only reacquire the cached DMA-BUF without re-importing it */
 #ifdef VT_HAS_VULKAN
     if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
       result = rn_vk_image_acquire_dmabuf(renderer->state, &next.image,
@@ -450,17 +498,21 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
       next.gl_texture = rn_gl_image_texture(renderer->state, &next.image);
     }
 #endif
+
     if (result != RN_OK)
       goto fail;
+
     if (!entry->users)
       renderer->idle_count--;
     entry->users++;
+
     wl_list_remove(&entry->link);
     wl_list_insert(&renderer->cache, &entry->link);
   } else {
     bool  cached = false;
     void *pixels = NULL;
     if (!info->dmabuf) {
+      /* TODO: SHM importing needs to be reworked completely. */
       struct stat st;
       if (info->planes != 1 || !info->size ||
           (info->format != WL_SHM_FORMAT_ARGB8888 &&
@@ -476,6 +528,8 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
     }
 
     result = RN_ERROR_BACKEND;
+
+    /* import uncached DMA-BUFs */
 #ifdef VT_HAS_VULKAN
     if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
       result = _vk_import(&next, info, pixels, damage);
@@ -490,16 +544,21 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
     if (result != RN_OK)
       goto fail;
 
+    /* cache the imported DMA-BUF */
     _cache(&next);
   }
 
+  /* unref the old buffer on reuse */
   if (reuse) {
     vt_buffer_unref(out->buffer);
   } else if (out->renderer) {
-    _clear_image(out);
+    /* drop the old image if it is not being reused */
+    _drop_image(out);
   } else {
     renderer->images++;
   }
+
+  /* assign the new image */
   *out = next;
   return RN_OK;
 

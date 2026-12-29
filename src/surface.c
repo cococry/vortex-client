@@ -33,7 +33,13 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+struct storage_t {
+  struct vt_buffer_info_t info;
+  unsigned                refs;
+};
+
 struct vt_surface_t {
+  struct storage_t           *storage[4];
   struct vt_window_t         *window;
   struct vt_surface_t        *parent;
   struct wl_list              link;
@@ -48,6 +54,7 @@ struct vt_surface_t {
 };
 
 struct vt_buffer_t {
+  struct storage_t            *storage;
   struct vt_surface_buffer_v1 *proxy;
   struct vt_surface_t         *surface;
   struct vt_buffer_info_t      info;
@@ -79,6 +86,12 @@ static void _shm(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
                  uint32_t width, uint32_t height, uint32_t stride,
                  uint32_t format, uint32_t size);
 static void _acquire(void *data, struct vt_surface_buffer_v1 *proxy, int fd);
+static void _unref_storage(struct storage_t *storage);
+static void _clear_storage(struct vt_surface_t *surface);
+static void _store(void *data, struct vt_surface_buffer_v1 *proxy,
+                   uint32_t slot);
+static void _reuse(void *data, struct vt_surface_buffer_v1 *proxy,
+                   uint32_t slot);
 static void _ready(void *data, struct vt_surface_buffer_v1 *proxy);
 static void _notify(struct vt_surface_t *surface, bool closed);
 
@@ -100,6 +113,8 @@ static const struct vt_surface_buffer_v1_listener buffer_listener = {
     .shm = _shm,
     .acquire_fence = _acquire,
     .ready = _ready,
+    .store = _store,
+    .reuse = _reuse,
 };
 
 static void _surface(void *data, struct vt_surface_stream_v1 *stream,
@@ -179,6 +194,7 @@ static void _closed(void *data, struct vt_surface_view_v1 *view) {
   _notify(surface, true);
   vt_buffer_unref(surface->buffer);
   vt_surface_view_v1_destroy(view);
+  _clear_storage(surface);
   free(surface);
 }
 
@@ -230,6 +246,69 @@ static void _acquire(void *data, struct vt_surface_buffer_v1 *proxy, int fd) {
   buffer->info.acquire_fence = fd;
 }
 
+static void _unref_storage(struct storage_t *storage) {
+  if (!storage || --storage->refs)
+    return;
+
+  for (uint32_t i = 0; i < storage->info.planes; i++)
+    close(storage->info.fds[i]);
+
+  free(storage);
+}
+
+static void _clear_storage(struct vt_surface_t *surface) {
+  for (unsigned i = 0; i < 4; i++)
+    _unref_storage(surface->storage[i]);
+}
+
+static void _store(void *data, struct vt_surface_buffer_v1 *proxy,
+                   uint32_t slot) {
+  (void)proxy;
+  struct vt_buffer_t  *buffer = data;
+  struct vt_surface_t *surface = buffer->surface;
+
+  if (slot >= 4 || buffer->storage || !buffer->info.planes) {
+    surface->window->shell->error = EPROTO;
+    return;
+  }
+
+  struct storage_t *storage = malloc(sizeof(*storage));
+
+  if (!storage) {
+    surface->window->shell->error = ENOMEM;
+    return;
+  }
+
+  /* surface->storage[slot] and buffer->storage are the two references */
+  storage->refs = 2;
+  storage->info = buffer->info;
+
+  /* unref the old storage at the slot */
+  _unref_storage(surface->storage[slot]);
+
+  surface->storage[slot] = storage;
+  buffer->storage = storage;
+}
+
+static void _reuse(void *data, struct vt_surface_buffer_v1 *proxy,
+                   uint32_t slot) {
+  (void)proxy;
+  struct vt_buffer_t  *buffer = data;
+  struct vt_surface_t *surface = buffer->surface;
+
+  if (slot >= 4 || !surface->storage[slot] || buffer->info.planes) {
+    surface->window->shell->error = EPROTO;
+    return;
+  }
+
+  struct vt_geometry_t damage = buffer->info.damage;
+  buffer->storage = surface->storage[slot];
+  buffer->storage->refs++;
+  buffer->info = buffer->storage->info;
+  buffer->info.damage = damage;
+  buffer->info.acquire_fence = -1;
+}
+
 static void _ready(void *data, struct vt_surface_buffer_v1 *proxy) {
   (void)proxy;
   struct vt_buffer_t  *buffer = data;
@@ -270,6 +349,7 @@ void vt_surface_finish(struct vt_window_t *window) {
     wl_list_remove(&surface->link);
     vt_buffer_unref(surface->buffer);
     vt_surface_view_v1_destroy(surface->proxy);
+    _clear_storage(surface);
     free(surface);
   }
 
@@ -398,8 +478,12 @@ void vt_buffer_unref(struct vt_buffer_t *buffer) {
   if (!buffer || --buffer->refs)
     return;
 
-  for (uint32_t i = 0; i < buffer->info.planes; i++)
-    close(buffer->info.fds[i]);
+  if (buffer->storage) {
+    _unref_storage(buffer->storage);
+  } else {
+    for (uint32_t i = 0; i < buffer->info.planes; i++)
+      close(buffer->info.fds[i]);
+  }
 
   if (buffer->info.acquire_fence >= 0)
     close(buffer->info.acquire_fence);

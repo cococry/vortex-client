@@ -69,6 +69,10 @@ struct vt_output_t {
   uint32_t                   width, height, damage_serial;
   struct wl_array            damage;
   bool                       tracking;
+
+  /* the optional render module owns this until resize or removal */
+  struct vt_render_target_t *target;
+  void (*destroy_target)(struct vt_render_target_t *target);
 };
 
 struct vt_window_t {
