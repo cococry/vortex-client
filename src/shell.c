@@ -74,6 +74,7 @@ static void _observed_state(void *data, struct vt_window_info_v1 *info,
 static void _observed_ready(void *data, struct vt_window_info_v1 *info);
 static void _observed_closed(void *data, struct vt_window_info_v1 *info);
 static bool _can_control(const struct vt_session_t *shell);
+static bool _commit_ready(const struct vt_state_t *state);
 static int  _flush(struct vt_state_t *state);
 static int  _dispatch_pending(struct vt_state_t *state);
 static void _global(void *data, struct wl_registry *registry, uint32_t name,
@@ -362,7 +363,15 @@ static bool _can_control(const struct vt_session_t *shell) {
   return true;
 }
 
+static bool _commit_ready(const struct vt_state_t *state) {
+  const struct vt_session_t *shell = state->session;
+  return shell && shell->dirty && !shell->pending && !shell->manual_commit;
+}
+
 static int _flush(struct vt_state_t *state) {
+  if (_commit_ready(state) && !vt_commit(state))
+    return -1;
+
   if (wl_display_flush(state->display) >= 0) {
     state->blocked = false;
     return 0;
@@ -636,8 +645,10 @@ static void _pointer_focus(void *data, struct vt_shell_v1 *proxy,
 static void _done(void *data, struct vt_shell_v1 *proxy, uint32_t serial) {
   (void)proxy;
   struct vt_session_t *shell = data;
-  if (serial == shell->serial)
+  if (serial && serial == shell->serial) {
     shell->pending = false;
+    shell->focus_pending = false;
+  }
 
   if (shell->listener.done)
     shell->listener.done(serial, shell->data);
@@ -748,6 +759,9 @@ static void _closed(void *data, struct vt_shell_window_v1 *proxy) {
   wl_list_init(&window->history);
   if (shell->focused == window)
     shell->focused = NULL;
+
+  if (shell->focus_target == window)
+    shell->focus_target = NULL;
 
   if (shell->pointer == window)
     shell->pointer = NULL;
@@ -965,7 +979,15 @@ int vt_get_fd(const struct vt_state_t *state) {
 }
 
 short vt_get_poll_events(const struct vt_state_t *state) {
-  return state ? POLLIN | (state->blocked ? POLLOUT : 0) : 0;
+  if (!state)
+    return 0;
+
+  return POLLIN | (state->blocked || _commit_ready(state) ? POLLOUT : 0);
+}
+
+void vt_set_auto_commit(struct vt_state_t *state, bool enabled) {
+  if (state && state->session)
+    state->session->manual_commit = !enabled;
 }
 
 int vt_poll(struct vt_state_t *state) {
@@ -1029,11 +1051,17 @@ int vt_dispatch(struct vt_state_t *state) {
     return -1;
   }
 
+  if (_commit_ready(state) && _flush(state) < 0)
+    return -1;
+
   int result = wl_display_dispatch(state->display);
   if (state->session && state->session->error) {
     errno = state->session->error;
     return -1;
   }
+
+  if (result >= 0 && _commit_ready(state) && _flush(state) < 0)
+    return -1;
 
   return result;
 }
@@ -1058,6 +1086,9 @@ uint32_t vt_commit(struct vt_state_t *state) {
     shell->serial++;
 
   shell->pending = true;
+  shell->dirty = false;
+  shell->focus_pending = shell->focus_staged;
+  shell->focus_staged = false;
   vt_shell_v1_commit(shell->proxy, shell->serial);
   return shell->serial;
 }
@@ -1110,6 +1141,16 @@ struct vt_window_t *vt_get_focused_window(const struct vt_state_t *state) {
   return state && state->session ? state->session->focused : NULL;
 }
 
+struct vt_window_t *vt_get_focus_target(const struct vt_state_t *state) {
+  const struct vt_session_t *shell = state ? state->session : NULL;
+
+  /* an older focus event can arrive while a newer request is waiting */
+  if (shell && (shell->focus_staged || shell->focus_pending))
+    return shell->focus_target;
+
+  return vt_get_focused_window(state);
+}
+
 struct vt_window_t *vt_get_pointer_window(const struct vt_state_t *state) {
   return state && state->session ? state->session->pointer : NULL;
 }
@@ -1155,6 +1196,9 @@ bool vt_focus(struct vt_state_t *state, struct vt_window_t *window) {
   }
 
   vt_shell_v1_focus(state->session->proxy, window ? window->proxy : NULL);
+  state->session->focus_target = window;
+  state->session->focus_staged = true;
+  state->session->dirty = true;
   return true;
 }
 
@@ -1163,6 +1207,7 @@ bool vt_window_raise(struct vt_window_t *window) {
     return false;
 
   vt_shell_window_v1_raise(window->proxy);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1171,6 +1216,7 @@ bool vt_window_close(struct vt_window_t *window) {
     return false;
 
   vt_shell_window_v1_close(window->proxy);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1179,6 +1225,7 @@ bool vt_window_set_position(struct vt_window_t *window, int32_t x, int32_t y) {
     return false;
 
   vt_shell_window_v1_set_position(window->proxy, x, y);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1193,6 +1240,7 @@ bool vt_window_set_size(struct vt_window_t *window, int32_t width,
   }
 
   vt_shell_window_v1_set_size(window->proxy, width, height);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1207,6 +1255,7 @@ bool vt_window_set_mode(struct vt_window_t *window, enum vt_window_mode_t mode,
   }
 
   vt_shell_window_v1_set_mode(window->proxy, mode, output);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1215,6 +1264,7 @@ bool vt_window_set_minimized(struct vt_window_t *window, bool minimized) {
     return false;
 
   vt_shell_window_v1_set_minimized(window->proxy, minimized);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1229,6 +1279,7 @@ bool vt_window_begin_interaction(struct vt_window_t *window, uint32_t serial,
   }
 
   vt_shell_window_v1_begin_interaction(window->proxy, serial, edges);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1290,6 +1341,7 @@ struct vt_binding_t *vt_bind_pointer(struct vt_state_t *state, uint32_t button,
 
   vt_shell_pointer_binding_v1_add_listener(binding->pointer, &pointer_listener,
                                            binding);
+  state->session->dirty = true;
   return binding;
 }
 
@@ -1501,6 +1553,7 @@ bool vt_window_set_occlusion(struct vt_window_t *window, uint32_t flags) {
   }
 
   vt_shell_window_v1_set_occlusion(window->proxy, flags);
+  window->shell->dirty = true;
   return true;
 }
 
@@ -1542,6 +1595,8 @@ bool vt_window_set_opaque_region(struct vt_window_t         *window,
   }
 
   vt_shell_window_v1_set_opaque_region(window->proxy, region);
+  window->shell->dirty = true;
+
   if (region)
     wl_region_destroy(region);
 
@@ -1560,6 +1615,7 @@ bool vt_window_set_projection(struct vt_window_t  *window,
 
   vt_shell_window_v1_set_projection(window->proxy, bounds.x, bounds.y,
                                     bounds.width, bounds.height);
+  window->shell->dirty = true;
   return true;
 }
 

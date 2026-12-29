@@ -216,18 +216,27 @@ bool vt_set_listener(struct vt_state_t          *state,
 int vt_get_fd(const struct vt_state_t *state);
 
 /* Return poll(2) interest flags for the connection.
- * Watch for POLLIN and, when output is blocked, POLLOUT. */
+ * Watch for POLLIN and, when a write is needed, POLLOUT. */
 short vt_get_poll_events(const struct vt_state_t *state);
+
+/* By default vt_poll() and vt_dispatch() automatically commit staged shell
+ * requests together. Changes made while a commit is in flight wait for its done
+ * event.
+ *
+ * You can disable this after vt_set_listener() to submit batches explicitly
+ * with vt_commit(). */
+void vt_set_auto_commit(struct vt_state_t *state, bool enabled);
 
 /* Process available events without waiting for input.
  * Call before drawing or when the display fd is ready. Returns the number of
- * dispatched events or -1 on failure. Attached displays only dispatch queued
- * events because the GUI owns the socket. */
+ * dispatched events or -1 on failure. Callbacks are invoked on the calling
+ * thread*/
 int vt_poll(struct vt_state_t *state);
 
 /* Wait for Wayland events and invoke callbacks on the calling thread.
  * Returns the number of dispatched events, or -1 on failure.
- * Use the GUI loop instead for attached displays. */
+ * For connections created with vt_attach(), the host application
+ * is responsible for dispatching Wayland events. */
 int vt_dispatch(struct vt_state_t *state);
 
 /* Submit staged window and pointer binding requests. Read-only states return
@@ -258,6 +267,11 @@ const char *vt_window_get_app_id(const struct vt_window_t *window);
 
 /* Return the keyboard-focused window, or NULL if none has focus. */
 struct vt_window_t *vt_get_focused_window(const struct vt_state_t *state);
+
+/* Return the latest requested focus until its commit is acknowledged,
+ * then the actual keyboard focus. A pending request to clear focus returns
+ * NULL. */
+struct vt_window_t *vt_get_focus_target(const struct vt_state_t *state);
 
 /* Return the window with pointer focus, or NULL if none has focus. */
 struct vt_window_t *vt_get_pointer_window(const struct vt_state_t *state);

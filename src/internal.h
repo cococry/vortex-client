@@ -53,10 +53,11 @@ struct vt_session_t {
   void                     *data;
   struct wl_list            windows, history, bindings, outputs;
   struct wl_compositor     *compositor;
-  struct vt_window_t       *focused, *pointer;
+  struct vt_window_t       *focused, *pointer, *focus_target;
   uint32_t                  serial;
   uint64_t                  buffer_namespace;
-  bool                      pending;
+  bool                      pending, dirty, manual_commit;
+  bool                      focus_staged, focus_pending;
   int                       error;
 };
 
