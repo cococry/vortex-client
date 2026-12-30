@@ -1,4 +1,4 @@
-runara_sp = subproject('runara', version: '>=5.8.0', default_options: ['backends=all'])
+runara_sp = subproject('runara', version: '>=5.11.1', default_options: ['backends=all'])
 runara_dep = runara_sp.get_variable('runara_dep')
 render_deps = [runara_dep]
 render_sources = files('render.c', 'shell.c')

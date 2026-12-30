@@ -47,7 +47,7 @@ struct vt_render_shell_t {
   struct rn_state_t              *runara;
   struct vt_render_t             *imports;
   const struct vt_render_frame_t *frame;
-  bool                            vulkan, external, prepared;
+  bool                            vulkan, external;
 #ifdef VT_HAS_OPENGL
   EGLDisplay egl;
   EGLConfig  config;
@@ -81,6 +81,7 @@ struct vt_render_target_t {
 #endif
 };
 
+static void _prepare_frame(void *data);
 #ifdef VT_HAS_VULKAN
 static void               _release_slot(void *data, struct wl_buffer *buffer);
 static bool               _import_slots(struct vt_render_shell_t  *r,
@@ -94,7 +95,6 @@ static const char *const *_instance_extensions(void *data, uint32_t *count);
 static VkResult           _create_surface(void *data, VkInstance instance,
                                           VkSurfaceKHR *surface);
 static void _framebuffer_size(void *data, uint32_t *width, uint32_t *height);
-static void _prepare_frame(void *data);
 static bool _init_vulkan(struct vt_render_shell_t *r);
 #endif
 #ifdef VT_HAS_OPENGL
@@ -112,6 +112,14 @@ static bool                       _finish(struct vt_render_shell_t *r);
 static bool                       _render_frame(struct vt_render_shell_t       *r,
                                                 struct vt_render_target_t      *target,
                                                 const struct vt_render_frame_t *frame);
+
+static void _prepare_frame(void *data) {
+  struct vt_render_shell_t       *r = data;
+  const struct vt_render_frame_t *frame = r->frame;
+
+  if (frame->prepare && !frame->prepare(r->imports, true, frame->data))
+    rn_cancel_prepare(r->runara, RN_ERROR_BACKEND);
+}
 
 #ifdef VT_HAS_VULKAN
 static void _release_slot(void *data, struct wl_buffer *buffer) {
@@ -228,13 +236,6 @@ static void _framebuffer_size(void *data, uint32_t *width, uint32_t *height) {
   *height = target->height;
 }
 
-static void _prepare_frame(void *data) {
-  struct vt_render_shell_t       *r = data;
-  const struct vt_render_frame_t *frame = r->frame;
-  r->prepared =
-      !frame->prepare || frame->prepare(r->imports, true, frame->data);
-}
-
 static bool _init_vulkan(struct vt_render_shell_t *r) {
   const struct rn_vk_init_options_t vk = {
       .user = r,
@@ -340,6 +341,8 @@ static bool _select_egl(struct vt_render_shell_t  *r,
         .render_backend = RN_RENDER_BACKEND_OPENGL,
         .enable_damage = true,
         .gl_load_proc = (rn_gl_load_proc)eglGetProcAddress,
+        .gl_prepare_frame = _prepare_frame,
+        .gl_prepare_user = r,
     });
 
     if (!r->runara)
@@ -569,18 +572,10 @@ static bool _render_frame(struct vt_render_shell_t       *r,
   if (r->external && (!serial || !output->active || output->redraw))
     damage = NULL;
 
-  r->prepared = true;
-
-  /* only Vulkan knows the acquired image's repair region during prepare.
-   * TODO: FIX!!!!!*/
-  if (!r->vulkan && frame->prepare &&
-      !frame->prepare(r->imports, false, frame->data))
-    return false;
-
   if (rn_set_frame_damage(rn, damage) != RN_OK || rn_begin(rn) != RN_OK)
     return false;
 
-  bool ok = r->prepared && frame->draw(rn, frame->data);
+  bool ok = frame->draw(rn, frame->data);
 
   /* the window system swap commits the buffer, so ack before rn_end */
   if (ok && !r->external && serial && !rn_frame_skipped(rn))

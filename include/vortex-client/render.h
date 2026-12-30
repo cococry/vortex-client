@@ -95,8 +95,8 @@ struct vt_render_image_t {
 /* Import a buffer for sampling.
  *
  * Reuse one handle per surface. Call before each frame that samples the
- * buffer, or from Runara's Vulkan prepare_frame callback. The renderer
- * caches DMA-BUF textures across leases and handles synchronization.
+ * buffer, or from Runara's gl_prepare_frame or Vulkan prepare_frame callback.
+ * The renderer caches DMA-BUF textures across leases and handles synchronization.
  *
  * For external Vulkan, submit the engine's work on the supplied graphics
  * queue between rn_vk_import_begin() and rn_vk_import_end(). Vulkan needs
@@ -141,9 +141,9 @@ struct vt_render_shell_t *vt_render_shell_init(struct vt_state_t *state);
  * The callbacks and damage storage are borrowed for vt_render_frame().
  *
  * Use prepare to import the buffers you will sample with vt_render_import().
- * When repair_known is true, rn_damage_intersects() on the renderer's
- * Runara state can skip views outside the repair region. Otherwise prepare
- * all visible views. Leave prepare NULL if there is nothing to import.
+ * Both renderers pass true for repair_known. Use rn_damage_intersects() on
+ * the renderer's Runara state to skip views outside the repair region.
+ * Leave prepare NULL if there is nothing to import.
  * The renderer and Runara state belong to the shell renderer.
  *
  * Draw with the supplied Runara state. The module calls rn_begin() and
