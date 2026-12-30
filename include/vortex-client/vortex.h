@@ -206,8 +206,8 @@ struct vt_listener_t {
 };
 
 /* Subscribe to window events.
- * Call once per state. A shell state started with vt_state_init() will claimthe
- * shell role.
+ * Call once per state. A state started with vt_state_init() claims the shell
+ * role.
  *
  * A missing global is reported as ENOTSUP during
  * dispatch. Returns false and sets errno on setup failure. */
@@ -267,7 +267,7 @@ struct vt_window_t *vt_find_window(const struct vt_state_t *state,
                                    const char              *identifier);
 
 /* Return the identifier shared by shells, observers and the foreign toplevel
- * list. Valid until window_closed returns. Older servers may return NULL. */
+ * list. Valid until window_closed returns. */
 const char *vt_window_get_identifier(const struct vt_window_t *window);
 
 /* Return the last reported title, or NULL if metadata was not subscribed.
@@ -327,11 +327,14 @@ struct vt_output_buffer_t {
   uint32_t          format, planes, offsets[4], strides[4];
 };
 
-/* Allocate three scanout buffers at the current output size. On success
- * the caller owns the descriptors and buffers. Reuse after wl_buffer.release.
+/* Import the server's three scanout buffers at the current output size.
+ * Only buffers[0] is initially writable. Wait for wl_buffer.release before
+ * writing any other buffer or reusing one. Redraw the full buffer unless
+ * the server supplies a damage batch. Only present on this output.
+ * Destroy the wl_buffers and close the descriptors when done.
  * This performs one roundtrip on a private queue. */
-bool vt_output_allocate_buffers(struct vt_output_t       *output,
-                                struct vt_output_buffer_t buffers[3]);
+bool vt_output_share_buffers(struct vt_output_t       *output,
+                             struct vt_output_buffer_t buffers[3]);
 
 /* Pass a borrowed sync file before the next output DMA-BUF commit. */
 bool vt_output_set_render_fence(struct vt_output_t *output, int fd);
@@ -540,8 +543,7 @@ uint32_t vt_surface_get_order(const struct vt_surface_t *surface);
 struct vt_surface_mapping_t
 vt_surface_get_mapping(const struct vt_surface_t *surface);
 
-/* Return whether the entire mapped content is known to be opaque at unit alpha.
- * Older servers provide no opacity hint and return false. */
+/* Return whether the mapped content is fully opaque at unit alpha. */
 bool vt_surface_is_opaque(const struct vt_surface_t *surface);
 
 /* Return the latest borrowed buffer, or NULL before delivery or after dropping
@@ -549,8 +551,7 @@ bool vt_surface_is_opaque(const struct vt_surface_t *surface);
  */
 struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface);
 
-/* Drop the surface's buffer reference. Retained references remain valid.
- * Returns false if the server cannot refresh this view. */
+/* Drop the surface's buffer reference. Retained references remain valid. */
 bool vt_surface_drop_buffer(struct vt_surface_t *surface);
 
 /* Request the latest buffer asynchronously, even for unchanged content.

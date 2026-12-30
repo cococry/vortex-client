@@ -124,7 +124,7 @@ static bool _import_slots(struct vt_render_shell_t  *r,
                           struct vt_render_target_t *target) {
   struct vt_output_buffer_t buffers[3];
 
-  if (!vt_output_allocate_buffers(target->output, buffers))
+  if (!vt_output_share_buffers(target->output, buffers))
     return false;
 
   static const struct wl_buffer_listener listener = {.release = _release_slot};
@@ -133,6 +133,9 @@ static bool _import_slots(struct vt_render_shell_t  *r,
   for (unsigned i = 0; i < 3; i++) {
     struct slot               *slot = &target->slots[i];
     struct vt_output_buffer_t *b = &buffers[i];
+
+    /* only the first slot was acquired for us by get_buffers */
+    slot->busy = i != 0;
     slot->buffer = b->buffer;
     slot->handle = RN_VK_INVALID_TARGET;
     wl_buffer_add_listener(b->buffer, &listener, slot);
@@ -562,6 +565,10 @@ static bool _render_frame(struct vt_render_shell_t       *r,
     }
   }
 
+  /* without a damage batch we can't know if the server used this slot */
+  if (r->external && (!serial || !output->active || output->redraw))
+    damage = NULL;
+
   r->prepared = true;
 
   /* only Vulkan knows the acquired image's repair region during prepare.
@@ -641,6 +648,10 @@ bool vt_render_frame(struct vt_render_shell_t *r, struct vt_output_t *output,
 #ifdef VT_HAS_VULKAN
   if (r->external && target->slots[0].busy && target->slots[1].busy &&
       target->slots[2].busy) {
+    /* a manual redraw can come between server damage batches */
+    if (output->tracking && !output->damage_serial)
+      vt_output_request_frame(output);
+
     errno = EAGAIN;
     return false;
   }

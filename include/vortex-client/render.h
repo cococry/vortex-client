@@ -164,13 +164,13 @@ bool vt_render_frame(struct vt_render_shell_t       *shell,
                      struct vt_output_t             *output,
                      const struct vt_render_frame_t *frame);
 
-/* Return true if presentation uses the shell's own output buffers.
+/* Return true if the shell renders directly into the server's output buffers.
  * With managed Vulkan or EGL, the graphics driver may internally read
  * Wayland events for buffer releases, presentation and swapchain management.
  *
- * With the shell managing its own output buffers, it is assumed that it
- * exclusively reads the wayland socket. This allows it safely dispatch Wayland
- * events immediately after ppoll() reports POLLIN, improving performance. */
+ * When rendering into shared buffers, the shell is assumed to be the only
+ * reader of the Wayland socket. It can dispatch events immediately after
+ * ppoll() reports POLLIN. */
 bool vt_render_shell_direct(const struct vt_render_shell_t *shell);
 
 /* Try the next presentation backend after a failed frame. Release all

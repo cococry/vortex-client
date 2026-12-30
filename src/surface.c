@@ -23,10 +23,10 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "internal.h"
-#include "vt-surface-v1-client-protocol.h"
+#include "vt-surface-v2-client-protocol.h"
 
-#include "vt-shell-v1-client-protocol.h"
-#include "vt-window-list-v1-client-protocol.h"
+#include "vt-shell-v2-client-protocol.h"
+#include "vt-window-list-v2-client-protocol.h"
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -43,7 +43,7 @@ struct vt_surface_t {
   struct vt_window_t         *window;
   struct vt_surface_t        *parent;
   struct wl_list              link;
-  struct vt_surface_view_v1  *proxy;
+  struct vt_surface_view_v2  *proxy;
   enum vt_surface_role_t      role;
   struct vt_geometry_t        geometry;
   struct vt_surface_mapping_t mapping;
@@ -55,51 +55,51 @@ struct vt_surface_t {
 
 struct vt_buffer_t {
   struct storage_t            *storage;
-  struct vt_surface_buffer_v1 *proxy;
+  struct vt_surface_buffer_v2 *proxy;
   struct vt_surface_t         *surface;
   struct vt_buffer_info_t      info;
   uint64_t                     frame_id, previous_id, namespace_id;
   unsigned                     refs;
 };
 
-static void _surface(void *data, struct vt_surface_stream_v1 *stream,
-                     struct vt_surface_view_v1 *view,
-                     struct vt_surface_view_v1 *parent, uint32_t role);
-static void _geometry(void *data, struct vt_surface_view_v1 *view, int32_t x,
+static void _surface(void *data, struct vt_surface_stream_v2 *stream,
+                     struct vt_surface_view_v2 *view,
+                     struct vt_surface_view_v2 *parent, uint32_t role);
+static void _geometry(void *data, struct vt_surface_view_v2 *view, int32_t x,
                       int32_t y, int32_t width, int32_t height, uint32_t order);
-static void _mapping(void *data, struct vt_surface_view_v1 *view, wl_fixed_t x,
+static void _mapping(void *data, struct vt_surface_view_v2 *view, wl_fixed_t x,
                      wl_fixed_t y, wl_fixed_t width, wl_fixed_t height,
                      uint32_t transform, uint32_t alpha);
-static void _frame(void *data, struct vt_surface_view_v1 *view,
-                   struct vt_surface_buffer_v1 *proxy, int32_t x, int32_t y,
+static void _frame(void *data, struct vt_surface_view_v2 *view,
+                   struct vt_surface_buffer_v2 *proxy, int32_t x, int32_t y,
                    int32_t width, int32_t height);
-static void _closed(void *data, struct vt_surface_view_v1 *view);
-static void _opaque(void *data, struct vt_surface_view_v1 *view,
+static void _closed(void *data, struct vt_surface_view_v2 *view);
+static void _opaque(void *data, struct vt_surface_view_v2 *view,
                     uint32_t value);
-static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy,
+static void _dmabuf(void *data, struct vt_surface_buffer_v2 *proxy,
                     uint32_t width, uint32_t height, uint32_t format,
                     uint32_t hi, uint32_t lo, uint32_t storage_hi,
                     uint32_t storage_lo);
-static void _plane(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
+static void _plane(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
                    uint32_t offset, uint32_t stride);
-static void _shm(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
+static void _shm(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
                  uint32_t width, uint32_t height, uint32_t stride,
                  uint32_t format, uint32_t size);
-static void _acquire(void *data, struct vt_surface_buffer_v1 *proxy, int fd);
+static void _acquire(void *data, struct vt_surface_buffer_v2 *proxy, int fd);
 static void _unref_storage(struct storage_t *storage);
 static void _clear_storage(struct vt_surface_t *surface);
-static void _store(void *data, struct vt_surface_buffer_v1 *proxy,
+static void _store(void *data, struct vt_surface_buffer_v2 *proxy,
                    uint32_t slot);
-static void _reuse(void *data, struct vt_surface_buffer_v1 *proxy,
+static void _reuse(void *data, struct vt_surface_buffer_v2 *proxy,
                    uint32_t slot);
-static void _ready(void *data, struct vt_surface_buffer_v1 *proxy);
+static void _ready(void *data, struct vt_surface_buffer_v2 *proxy);
 static void _notify(struct vt_surface_t *surface, bool closed);
 
-static const struct vt_surface_stream_v1_listener stream_listener = {
+static const struct vt_surface_stream_v2_listener stream_listener = {
     .surface = _surface,
 };
 
-static const struct vt_surface_view_v1_listener view_listener = {
+static const struct vt_surface_view_v2_listener view_listener = {
     .geometry = _geometry,
     .mapping = _mapping,
     .frame = _frame,
@@ -107,7 +107,7 @@ static const struct vt_surface_view_v1_listener view_listener = {
     .opaque = _opaque,
 };
 
-static const struct vt_surface_buffer_v1_listener buffer_listener = {
+static const struct vt_surface_buffer_v2_listener buffer_listener = {
     .dmabuf = _dmabuf,
     .plane = _plane,
     .shm = _shm,
@@ -117,14 +117,14 @@ static const struct vt_surface_buffer_v1_listener buffer_listener = {
     .reuse = _reuse,
 };
 
-static void _surface(void *data, struct vt_surface_stream_v1 *stream,
-                     struct vt_surface_view_v1 *view,
-                     struct vt_surface_view_v1 *parent, uint32_t role) {
+static void _surface(void *data, struct vt_surface_stream_v2 *stream,
+                     struct vt_surface_view_v2 *view,
+                     struct vt_surface_view_v2 *parent, uint32_t role) {
   (void)stream;
   struct vt_window_t  *window = data;
   struct vt_surface_t *surface = calloc(1, sizeof(*surface));
   if (!surface) {
-    vt_surface_view_v1_destroy(view);
+    vt_surface_view_v2_destroy(view);
     window->shell->error = ENOMEM;
     return;
   }
@@ -132,12 +132,12 @@ static void _surface(void *data, struct vt_surface_stream_v1 *stream,
   surface->window = window;
   surface->proxy = view;
   surface->role = role;
-  surface->parent = parent ? vt_surface_view_v1_get_user_data(parent) : NULL;
+  surface->parent = parent ? vt_surface_view_v2_get_user_data(parent) : NULL;
   wl_list_insert(window->surfaces.prev, &surface->link);
-  vt_surface_view_v1_add_listener(view, &view_listener, surface);
+  vt_surface_view_v2_add_listener(view, &view_listener, surface);
 }
 
-static void _geometry(void *data, struct vt_surface_view_v1 *view, int32_t x,
+static void _geometry(void *data, struct vt_surface_view_v2 *view, int32_t x,
                       int32_t y, int32_t width, int32_t height,
                       uint32_t order) {
   (void)view;
@@ -148,7 +148,7 @@ static void _geometry(void *data, struct vt_surface_view_v1 *view, int32_t x,
     _notify(surface, false);
 }
 
-static void _mapping(void *data, struct vt_surface_view_v1 *view, wl_fixed_t x,
+static void _mapping(void *data, struct vt_surface_view_v2 *view, wl_fixed_t x,
                      wl_fixed_t y, wl_fixed_t width, wl_fixed_t height,
                      uint32_t transform, uint32_t alpha) {
   (void)view;
@@ -161,21 +161,21 @@ static void _mapping(void *data, struct vt_surface_view_v1 *view, wl_fixed_t x,
                                                    alpha};
 }
 
-static void _opaque(void *data, struct vt_surface_view_v1 *view,
+static void _opaque(void *data, struct vt_surface_view_v2 *view,
                     uint32_t value) {
   (void)view;
   struct vt_surface_t *surface = data;
   surface->pending_opaque = value != 0;
 }
 
-static void _frame(void *data, struct vt_surface_view_v1 *view,
-                   struct vt_surface_buffer_v1 *proxy, int32_t x, int32_t y,
+static void _frame(void *data, struct vt_surface_view_v2 *view,
+                   struct vt_surface_buffer_v2 *proxy, int32_t x, int32_t y,
                    int32_t width, int32_t height) {
   (void)view;
   struct vt_surface_t *surface = data;
   struct vt_buffer_t  *buffer = calloc(1, sizeof(*buffer));
   if (!buffer) {
-    vt_surface_buffer_v1_destroy(proxy);
+    vt_surface_buffer_v2_destroy(proxy);
     surface->window->shell->error = ENOMEM;
     return;
   }
@@ -185,20 +185,20 @@ static void _frame(void *data, struct vt_surface_view_v1 *view,
   buffer->refs = 1;
   buffer->info.acquire_fence = -1;
   buffer->info.damage = (struct vt_geometry_t){x, y, width, height};
-  vt_surface_buffer_v1_add_listener(proxy, &buffer_listener, buffer);
+  vt_surface_buffer_v2_add_listener(proxy, &buffer_listener, buffer);
 }
 
-static void _closed(void *data, struct vt_surface_view_v1 *view) {
+static void _closed(void *data, struct vt_surface_view_v2 *view) {
   struct vt_surface_t *surface = data;
   wl_list_remove(&surface->link);
   _notify(surface, true);
   vt_buffer_unref(surface->buffer);
-  vt_surface_view_v1_destroy(view);
+  vt_surface_view_v2_destroy(view);
   _clear_storage(surface);
   free(surface);
 }
 
-static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy,
+static void _dmabuf(void *data, struct vt_surface_buffer_v2 *proxy,
                     uint32_t width, uint32_t height, uint32_t format,
                     uint32_t hi, uint32_t lo, uint32_t storage_hi,
                     uint32_t storage_lo) {
@@ -212,7 +212,7 @@ static void _dmabuf(void *data, struct vt_surface_buffer_v1 *proxy,
   buffer->info.storage_id = ((uint64_t)storage_hi << 32) | storage_lo;
 }
 
-static void _plane(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
+static void _plane(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
                    uint32_t offset, uint32_t stride) {
   (void)proxy;
   struct vt_buffer_t      *buffer = data;
@@ -229,7 +229,7 @@ static void _plane(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
   info->strides[i] = stride;
 }
 
-static void _shm(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
+static void _shm(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
                  uint32_t width, uint32_t height, uint32_t stride,
                  uint32_t format, uint32_t size) {
   struct vt_buffer_t *buffer = data;
@@ -240,7 +240,7 @@ static void _shm(void *data, struct vt_surface_buffer_v1 *proxy, int fd,
   _plane(data, proxy, fd, 0, stride);
 }
 
-static void _acquire(void *data, struct vt_surface_buffer_v1 *proxy, int fd) {
+static void _acquire(void *data, struct vt_surface_buffer_v2 *proxy, int fd) {
   (void)proxy;
   struct vt_buffer_t *buffer = data;
   buffer->info.acquire_fence = fd;
@@ -261,7 +261,7 @@ static void _clear_storage(struct vt_surface_t *surface) {
     _unref_storage(surface->storage[i]);
 }
 
-static void _store(void *data, struct vt_surface_buffer_v1 *proxy,
+static void _store(void *data, struct vt_surface_buffer_v2 *proxy,
                    uint32_t slot) {
   (void)proxy;
   struct vt_buffer_t  *buffer = data;
@@ -290,7 +290,7 @@ static void _store(void *data, struct vt_surface_buffer_v1 *proxy,
   buffer->storage = storage;
 }
 
-static void _reuse(void *data, struct vt_surface_buffer_v1 *proxy,
+static void _reuse(void *data, struct vt_surface_buffer_v2 *proxy,
                    uint32_t slot) {
   (void)proxy;
   struct vt_buffer_t  *buffer = data;
@@ -309,7 +309,7 @@ static void _reuse(void *data, struct vt_surface_buffer_v1 *proxy,
   buffer->info.acquire_fence = -1;
 }
 
-static void _ready(void *data, struct vt_surface_buffer_v1 *proxy) {
+static void _ready(void *data, struct vt_surface_buffer_v2 *proxy) {
   (void)proxy;
   struct vt_buffer_t  *buffer = data;
   struct vt_surface_t *surface = buffer->surface;
@@ -331,7 +331,7 @@ static void _ready(void *data, struct vt_surface_buffer_v1 *proxy) {
   vt_buffer_unref(surface->buffer);
   surface->buffer = buffer;
   surface->opaque = surface->pending_opaque;
-  vt_surface_view_v1_ack(surface->proxy);
+  vt_surface_view_v2_ack(surface->proxy);
 
   _notify(surface, false);
 }
@@ -348,13 +348,13 @@ void vt_surface_finish(struct vt_window_t *window) {
   wl_list_for_each_safe(surface, next, &window->surfaces, link) {
     wl_list_remove(&surface->link);
     vt_buffer_unref(surface->buffer);
-    vt_surface_view_v1_destroy(surface->proxy);
+    vt_surface_view_v2_destroy(surface->proxy);
     _clear_storage(surface);
     free(surface);
   }
 
   if (window->stream)
-    vt_surface_stream_v1_destroy(window->stream);
+    vt_surface_stream_v2_destroy(window->stream);
 }
 
 bool vt_window_watch_surfaces(struct vt_window_t *window) {
@@ -366,19 +366,14 @@ bool vt_window_watch_surfaces(struct vt_window_t *window) {
   if (window->stream)
     return true;
 
-  if (window->proxy && vt_shell_window_v1_get_version(window->proxy) >= 3)
-    window->stream = vt_shell_window_v1_get_surfaces(window->proxy);
-  else if (window->info && vt_window_info_v1_get_version(window->info) >= 2)
-    window->stream = vt_window_info_v1_get_surfaces(window->info);
-  else {
-    errno = ENOTSUP;
-    return false;
-  }
+  window->stream = window->proxy
+                       ? vt_shell_window_v2_get_surfaces(window->proxy)
+                       : vt_window_info_v2_get_surfaces(window->info);
 
   if (!window->stream)
     return false;
 
-  vt_surface_stream_v1_add_listener(window->stream, &stream_listener, window);
+  vt_surface_stream_v2_add_listener(window->stream, &stream_listener, window);
   return true;
 }
 
@@ -419,13 +414,8 @@ struct vt_buffer_t *vt_surface_get_buffer(const struct vt_surface_t *surface) {
   return surface ? surface->buffer : NULL;
 }
 
-static bool _can_refresh(const struct vt_surface_t *surface) {
-  return surface && surface->window->proxy &&
-         vt_shell_window_v1_get_version(surface->window->proxy) >= 7;
-}
-
 bool vt_surface_drop_buffer(struct vt_surface_t *surface) {
-  if (!_can_refresh(surface))
+  if (!surface)
     return false;
   vt_buffer_unref(surface->buffer);
   surface->buffer = NULL;
@@ -433,9 +423,9 @@ bool vt_surface_drop_buffer(struct vt_surface_t *surface) {
 }
 
 bool vt_surface_request_buffer(struct vt_surface_t *surface) {
-  if (!_can_refresh(surface))
+  if (!surface)
     return false;
-  vt_surface_view_v1_refresh(surface->proxy);
+  vt_surface_view_v2_refresh(surface->proxy);
   return true;
 }
 
@@ -470,7 +460,7 @@ bool vt_buffer_add_release_fence(struct vt_buffer_t *buffer, int fence) {
     return false;
   }
 
-  vt_surface_buffer_v1_release_fence(buffer->proxy, fence);
+  vt_surface_buffer_v2_release_fence(buffer->proxy, fence);
   return true;
 }
 
@@ -488,6 +478,6 @@ void vt_buffer_unref(struct vt_buffer_t *buffer) {
   if (buffer->info.acquire_fence >= 0)
     close(buffer->info.acquire_fence);
 
-  vt_surface_buffer_v1_destroy(buffer->proxy);
+  vt_surface_buffer_v2_destroy(buffer->proxy);
   free(buffer);
 }

@@ -43,12 +43,12 @@ vt_session_finish(struct vt_state_t *state);
 #include <wayland-util.h>
 
 struct vt_session_t {
-  struct vt_shell_v1       *proxy;
-  struct vt_window_list_v1 *observer;
+  struct vt_shell_v2       *proxy;
+  struct vt_window_list_v2 *observer;
   struct wl_registry       *registry;
   struct wl_callback       *discovery;
   bool                      read_only;
-  struct vt_keybinds_v1    *keybinds;
+  struct vt_keybinds_v2    *keybinds;
   struct vt_listener_t      listener;
   void                     *data;
   struct wl_list            windows, history, bindings, outputs;
@@ -63,7 +63,7 @@ struct vt_session_t {
 
 struct vt_output_t {
   struct vt_session_t       *shell;
-  struct vt_shell_output_v1 *proxy;
+  struct vt_shell_output_v2 *proxy;
   struct wl_surface         *surface;
   struct wl_list             link;
   struct vt_geometry_t       geometry;
@@ -76,17 +76,17 @@ struct vt_output_t {
   void (*destroy_target)(struct vt_render_target_t *target);
 };
 
-__attribute__((visibility("hidden"))) bool
+__attribute__((visibility("hidden"))) void
 _vt_output_track_damage(struct vt_output_t *output);
 
 struct vt_window_t {
   void                        *data;
   struct vt_session_t         *shell;
-  struct vt_shell_window_v1   *proxy;
-  struct vt_window_info_v1    *info;
+  struct vt_shell_window_v2   *proxy;
+  struct vt_window_info_v2    *info;
   char                        *identifier, *title, *app_id;
   struct wl_list               link, history, surfaces;
-  struct vt_surface_stream_v1 *stream;
+  struct vt_surface_stream_v2 *stream;
   struct vt_geometry_t         geometry;
   enum vt_window_mode_t        mode;
   bool                         minimized, announced;
