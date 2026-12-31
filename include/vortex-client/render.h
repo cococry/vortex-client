@@ -60,9 +60,9 @@ vt_render_init(const struct vt_renderer_init_options_t *options) {
 
   const struct rn_import_options_t external = {
 #ifdef VT_RENDER_VULKAN
-      .vulkan = options->external,
+      .vk_options = options->external,
 #else
-      .opengl = options->external,
+      .gl_options = options->external,
 #endif
   };
   return vt_render_init_impl(options->runara, &external);
@@ -95,13 +95,13 @@ struct vt_render_image_t {
 /* Import a buffer for sampling.
  *
  * Reuse one handle per surface. Call before each frame that samples the
- * buffer, or from Runara's gl_prepare_frame or Vulkan prepare_frame callback.
+ * buffer, or from Runara's prepare_frame callback.
  * The renderer caches DMA-BUF textures across leases and handles synchronization.
  *
  * For external Vulkan, submit the engine's work on the supplied graphics
  * queue between rn_vk_import_begin() and rn_vk_import_end(). Vulkan needs
- * enable_dmabuf_import for DMA-BUF. On a Runara-owned device, enable
- * enable_render_fence_export to return leases without a queue wait.
+ * interop_features.enable_dmabuf_import for DMA-BUF. Enable
+ * interop_features.enable_render_fence_export to avoid a queue wait.
  * OpenGL needs EGLImage import support for DMA-BUF.
  *
  * Consecutive ARGB8888 or XRGB8888 SHM frames upload only damaged pixels

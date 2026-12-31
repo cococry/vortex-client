@@ -67,10 +67,9 @@ struct vt_render_target_t {
   struct wl_list             link;
   struct vt_output_t        *output;
   struct wl_surface         *surface;
-  struct rn_damage_target_t *damage;
+  struct rn_surface_t       *rn_surface;
   uint32_t                   width, height;
 #ifdef VT_HAS_VULKAN
-  struct rn_vk_managed_surface_t *vk;
   struct slot                     slots[3];
   unsigned                        index;
 #endif
@@ -80,7 +79,7 @@ struct vt_render_target_t {
 #endif
 };
 
-static void _prepare_frame(void *data);
+static rn_result_t _prepare_frame(void *data);
 #ifdef VT_HAS_VULKAN
 static void               _release_slot(void *data, struct wl_buffer *buffer);
 static bool               _import_slots(struct vt_render_shell_t  *r,
@@ -112,12 +111,14 @@ static bool                       _render_frame(struct vt_render_shell_t       *
                                                 struct vt_render_target_t      *target,
                                                 const struct vt_render_frame_t *frame);
 
-static void _prepare_frame(void *data) {
+static rn_result_t _prepare_frame(void *data) {
   struct vt_render_shell_t       *r = data;
   const struct vt_render_frame_t *frame = r->frame;
 
   if (frame->prepare && !frame->prepare(r->imports, true, frame->data))
-    rn_cancel_prepare(r->runara, RN_ERROR_BACKEND);
+    return RN_ERROR_BACKEND;
+
+  return RN_OK;
 }
 
 #ifdef VT_HAS_VULKAN
@@ -147,7 +148,7 @@ static bool _import_slots(struct vt_render_shell_t  *r,
     slot->handle = RN_VK_INVALID_TARGET;
     wl_buffer_add_listener(b->buffer, &listener, slot);
 
-    struct rn_vk_dmabuf_desc_t desc = {
+    struct rn_dmabuf_desc_t desc = {
         .width = target->width,
         .height = target->height,
         .format = b->format,
@@ -158,7 +159,7 @@ static bool _import_slots(struct vt_render_shell_t  *r,
 
     for (unsigned p = 0; p < b->planes; p++)
       desc.planes[p] =
-          (struct rn_vk_dmabuf_plane_t){b->fd, b->offsets[p], b->strides[p]};
+          (struct rn_dmabuf_plane_t){b->fd, b->offsets[p], b->strides[p]};
 
     /* even if one import fails, we own all three buffers and fds */
     ok = ok &&
@@ -167,13 +168,17 @@ static bool _import_slots(struct vt_render_shell_t  *r,
   }
 
   return ok &&
-         rn_damage_target_create(r->runara, NULL, &target->damage) == RN_OK;
+         rn_vk_surface_create(r->runara, NULL, &target->rn_surface) == RN_OK;
 }
 
 static bool _select_slot(struct vt_render_shell_t  *r,
                          struct vt_render_target_t *target) {
-  if (!target->damage && !_import_slots(r, target))
+  if (!target->rn_surface) {
+    if (!_import_slots(r, target))
+      return false;
+  } else if (rn_surface_set_current(r->runara, target->rn_surface) != RN_OK) {
     return false;
+  }
 
   for (unsigned i = 0; i < 3; i++) {
     target->index = (target->index + 1) % 3;
@@ -241,14 +246,18 @@ static bool _init_vulkan(struct vt_render_shell_t *r) {
       .mode = r->external ? RN_VK_TARGET_EXTERNAL : RN_VK_TARGET_MANAGED,
       .external_format = VK_FORMAT_B8G8R8A8_UNORM,
       .instance_extensions = r->external ? NULL : _instance_extensions,
-      .prepare_frame = _prepare_frame,
-      .enable_dmabuf_import = true,
-      .enable_render_fence_export = true,
+      .interop_features =
+          {
+              .enable_dmabuf_import = true,
+              .enable_render_fence_export = true,
+          },
   };
   r->runara = rn_state_init(&(struct rn_init_options_t){
       .render_backend = RN_RENDER_BACKEND_VULKAN,
       .enable_damage = true,
       .vk_options = &vk,
+      .prepare_frame = _prepare_frame,
+      .prepare_user = r,
   });
 
   if (!r->runara)
@@ -332,16 +341,19 @@ static bool _select_egl(struct vt_render_shell_t  *r,
       !eglMakeCurrent(r->egl, target->egl, target->egl, r->context))
     return false;
 
-  if (target->damage)
-    return true;
+  if (target->rn_surface)
+    return rn_surface_set_current(r->runara, target->rn_surface) == RN_OK;
 
   if (!r->runara) {
     r->runara = rn_state_init(&(struct rn_init_options_t){
         .render_backend = RN_RENDER_BACKEND_OPENGL,
         .enable_damage = true,
-        .gl_load_proc = (rn_gl_load_proc)eglGetProcAddress,
-        .gl_prepare_frame = _prepare_frame,
-        .gl_prepare_user = r,
+        .gl_options =
+            &(struct rn_gl_init_options_t){
+                .load_proc = (rn_gl_load_proc)eglGetProcAddress,
+            },
+        .prepare_frame = _prepare_frame,
+        .prepare_user = r,
     });
 
     if (!r->runara)
@@ -358,8 +370,8 @@ static bool _select_egl(struct vt_render_shell_t  *r,
   }
 
   eglSwapInterval(r->egl, 0);
-  return rn_gl_egl_damage_target_create(r->runara, r->egl, target->egl,
-                                        &target->damage) == RN_OK;
+  return rn_gl_egl_surface_create(r->runara, r->egl, target->egl,
+                                  &target->rn_surface) == RN_OK;
 }
 #endif
 
@@ -390,8 +402,6 @@ static bool _init(struct vt_render_shell_t *r, bool vulkan) {
 static void _destroy_target(struct vt_render_target_t *target) {
   struct vt_render_shell_t *r = target->renderer;
 
-  if (target->damage)
-    rn_damage_target_destroy(r->runara, target->damage);
 #ifdef VT_HAS_VULKAN
   for (unsigned i = 0; i < 3; i++) {
     struct slot *slot = &target->slots[i];
@@ -404,9 +414,11 @@ static void _destroy_target(struct vt_render_target_t *target) {
     }
   }
 
-  if (target->vk)
-    rn_vk_surface_destroy(r->runara, target->vk);
 #endif
+
+  if (target->rn_surface)
+    rn_surface_destroy(r->runara, target->rn_surface);
+
 #ifdef VT_HAS_OPENGL
   if (target->egl && eglGetCurrentSurface(EGL_DRAW) == target->egl)
     eglMakeCurrent(r->egl, EGL_NO_SURFACE, EGL_NO_SURFACE, r->context);
@@ -457,9 +469,7 @@ static bool _select_target(struct vt_render_shell_t  *r,
     if (!_select_slot(r, target))
       return false;
   } else if (r->vulkan) {
-    if (!target->vk) {
-      /* lazily create managed runara surface for output target. This is
-       * effectively wayland vkKHR surface plubming. */
+    if (!target->rn_surface) {
       const struct rn_vk_surface_impl_t impl = {
           .user = target,
           .create_vk_surface = _create_surface,
@@ -469,24 +479,22 @@ static bool _select_target(struct vt_render_shell_t  *r,
           .allow_vsync_fallback = true,
       };
 
-      if (rn_vk_surface_create(r->runara, &impl, &target->vk) != RN_OK ||
-          rn_damage_target_create(r->runara, NULL, &target->damage) != RN_OK)
+      if (rn_vk_surface_create(r->runara, &impl, &target->rn_surface) != RN_OK)
         return false;
+    } else if (rn_surface_set_current(r->runara, target->rn_surface) != RN_OK) {
+      return false;
     }
-
-    rn_vk_surface_set_current(r->runara, target->vk);
   }
 #endif
 #ifdef VT_HAS_OPENGL
-  /* select and lazily create EGL window surface and runara damage target */
+  /* select the EGL window and its Runara surface */
   if (!r->vulkan && !_select_egl(r, target))
     return false;
 #endif
 
-  /* set canvas bounds and damage target in runara's high-level state. */
   rn_canvas_set_bounds(
       r->runara, &(struct rn_box_u32_t){0, 0, target->width, target->height});
-  return rn_damage_target_set(r->runara, target->damage) == RN_OK;
+  return true;
 }
 
 static bool _finish(struct vt_render_shell_t *r) {

@@ -24,6 +24,10 @@
 #include "render.h"
 #include "../../internal.h"
 
+#ifdef VT_HAS_VULKAN
+#include <runara/vulkan.h>
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>
@@ -43,6 +47,11 @@ struct cached_image_t {
 };
 
 enum { MAX_IDLE_IMAGES = 32 };
+
+static rn_result_t _import(struct vt_render_image_t      *out,
+                           const struct vt_buffer_info_t *info,
+                           const void                    *pixels,
+                           const struct rn_box_u32_t     *damage);
 
 static void *_render_map_shm(struct vt_render_t *renderer, int fd,
                              const struct stat *st, size_t size, bool *cached);
@@ -96,7 +105,7 @@ static struct cached_image_t *_lookup(struct vt_render_t       *renderer,
 
 static void _evict(struct vt_render_t *renderer, struct cached_image_t *entry) {
   wl_list_remove(&entry->link);
-  rn_texture_release(renderer->state, &entry->image);
+  rn_image_release(renderer->state, &entry->image);
   free(entry);
   renderer->idle_count--;
 }
@@ -134,15 +143,12 @@ static void _cache(struct vt_render_image_t *image) {
   wl_list_insert(&renderer->cache, &entry->link);
 }
 
-#ifdef VT_HAS_VULKAN
-#include <runara/vulkan.h>
-
-static rn_result_t _vk_import(struct vt_render_image_t      *out,
-                              const struct vt_buffer_info_t *info,
-                              const void                    *pixels,
-                              const struct rn_box_u32_t     *damage) {
+static rn_result_t _import(struct vt_render_image_t      *out,
+                           const struct vt_buffer_info_t *info,
+                           const void                    *pixels,
+                           const struct rn_box_u32_t     *damage) {
   if (!info->dmabuf) {
-    const struct rn_vk_shm_desc_t desc = {
+    const struct rn_shm_desc_t desc = {
         .width = info->width,
         .height = info->height,
         .stride = info->strides[0],
@@ -152,11 +158,11 @@ static rn_result_t _vk_import(struct vt_render_image_t      *out,
     };
     /* upload SHM into the existing image with runara and provide damage region
      * when available */
-    return rn_vk_image_upload_shm(out->renderer->state, &desc, damage,
-                                  damage ? 1 : 0, &out->image);
+    return rn_image_upload_shm(out->renderer->state, &desc, damage,
+                               damage ? 1 : 0, &out->image);
   }
 
-  struct rn_vk_dmabuf_desc_t desc = {
+  struct rn_dmabuf_desc_t desc = {
       .width = info->width,
       .height = info->height,
       .format = info->format,
@@ -167,59 +173,12 @@ static rn_result_t _vk_import(struct vt_render_image_t      *out,
   };
   /* build DMA-BUF desc from info */
   for (uint32_t i = 0; i < info->planes; i++)
-    desc.planes[i] = (struct rn_vk_dmabuf_plane_t){
-        info->fds[i], info->offsets[i], info->strides[i]};
+    desc.planes[i] = (struct rn_dmabuf_plane_t){info->fds[i], info->offsets[i],
+                                                info->strides[i]};
 
   /* import DMA-BUF into image */
-  return rn_vk_image_from_dmabuf(out->renderer->state, &desc, &out->image);
+  return rn_image_from_dmabuf(out->renderer->state, &desc, &out->image);
 }
-#endif
-
-#ifdef VT_HAS_OPENGL
-static rn_result_t _gl_import(struct vt_render_image_t      *out,
-                              const struct vt_buffer_info_t *info,
-                              const void                    *pixels,
-                              const struct rn_box_u32_t     *damage) {
-  struct rn_state_t *state = out->renderer->state;
-  rn_result_t        result;
-  if (info->dmabuf) {
-    struct rn_gl_dmabuf_desc_t desc = {
-        .width = info->width,
-        .height = info->height,
-        .format = info->format,
-        .modifier = info->modifier,
-        .plane_count = info->planes,
-        .acquire_fence_fd = info->acquire_fence,
-        .premultiplied = true,
-    };
-  /* build DMA-BUF desc from info */
-    for (uint32_t i = 0; i < info->planes; i++)
-      desc.planes[i] = (struct rn_gl_dmabuf_plane_t){
-          info->fds[i], info->offsets[i], info->strides[i]};
-
-  /* import DMA-BUF into image */
-    result = rn_gl_image_from_dmabuf(state, &desc, &out->image);
-  } else {
-    const struct rn_gl_shm_desc_t desc = {
-        .width = info->width,
-        .height = info->height,
-        .stride = info->strides[0],
-        .size = info->size,
-        .data = pixels,
-        .opaque = info->format == WL_SHM_FORMAT_XRGB8888,
-    };
-    /* upload SHM into the existing image with runara and provide damage region
-     * when available */
-    result = rn_gl_image_upload_shm(state, &desc, damage, damage ? 1 : 0,
-                                    &out->image);
-  }
-
-  /* get raw OpenGL texture ID */
-  if (result == RN_OK)
-    out->gl_texture = rn_gl_image_texture(state, &out->image);
-  return result;
-}
-#endif
 
 struct vt_render_t *
 vt_render_init_impl(struct rn_state_t                *runara,
@@ -331,15 +290,17 @@ static bool _protect_reads(struct vt_render_image_t *image) {
         (fd < 0 || _release_fence(image->buffer, fd)))
       return true;
 
-    /* TODO: FIX!!! foreign devices may lack sync-file export. Wait only for
-     * this queue and preserve imports already queued for the next frame. */
+    /* borrowed devices may have no sync-file export */
     struct rn_vk_native_handles_t handles;
     return rn_vk_get_native_handles(renderer->state, &handles) == RN_OK &&
            vkQueueWaitIdle(handles.graphics_queue) == VK_SUCCESS;
   }
 #endif
 #ifdef VT_HAS_OPENGL
-  int fd = rn_gl_export_release_fence(renderer->state);
+  int fd;
+  if (rn_export_render_fence(renderer->state, &fd) != RN_OK)
+    return false;
+
   if (fd < 0)
     return true; /* runara already finished the reads synchronously. */
 
@@ -367,7 +328,7 @@ static void _drop_image(struct vt_render_image_t *image) {
   if (entry && entry->image.texture == image->image.texture)
     _return_entry(renderer, entry);
   else
-    rn_texture_release(renderer->state, &image->image);
+    rn_image_release(renderer->state, &image->image);
   vt_buffer_unref(image->buffer);
   *image = (struct vt_render_image_t){0};
 }
@@ -392,8 +353,7 @@ bool vt_render_get_fence(struct vt_render_t *renderer, int *fd) {
 
     renderer->fence_fd = -1;
 
-    if (rn_vk_export_render_fence(renderer->state, &renderer->fence_fd) !=
-        RN_OK)
+    if (rn_export_render_fence(renderer->state, &renderer->fence_fd) != RN_OK)
       return false;
 
     renderer->fence_submission = submitted;
@@ -446,8 +406,8 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
     /* reaquire the dmabuf when vulkan is used because runara releases ownership
      * of the images after each submission. */
     if (renderer->backend == RN_RENDER_BACKEND_VULKAN && info->dmabuf)
-      return rn_vk_image_acquire_dmabuf(renderer->state, &out->image,
-                                        info->acquire_fence);
+      return rn_image_acquire_dmabuf(renderer->state, &out->image,
+                                     info->acquire_fence);
 #endif
     return RN_OK;
   }
@@ -486,29 +446,10 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
 
     next.image = entry->image;
 
-    /* only reacquire the cached DMA-BUF without re-importing it */
-#ifdef VT_HAS_VULKAN
-    if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
-      result = rn_vk_image_acquire_dmabuf(renderer->state, &next.image,
-                                          info->acquire_fence);
-#endif
-#ifdef VT_HAS_OPENGL
-    if (renderer->backend == RN_RENDER_BACKEND_OPENGL) {
-      result = rn_gl_image_acquire_dmabuf(renderer->state, &next.image,
-                                          info->acquire_fence);
-      next.gl_texture = rn_gl_image_texture(renderer->state, &next.image);
-    }
-#endif
-
+    result = rn_image_acquire_dmabuf(renderer->state, &next.image,
+                                     info->acquire_fence);
     if (result != RN_OK)
       goto fail;
-
-    if (!entry->users)
-      renderer->idle_count--;
-    entry->users++;
-
-    wl_list_remove(&entry->link);
-    wl_list_insert(&renderer->cache, &entry->link);
   } else {
     bool  cached = false;
     void *pixels = NULL;
@@ -528,24 +469,33 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
       }
     }
 
-    result = RN_ERROR_BACKEND;
-
-    /* import uncached DMA-BUFs */
-#ifdef VT_HAS_VULKAN
-    if (renderer->backend == RN_RENDER_BACKEND_VULKAN)
-      result = _vk_import(&next, info, pixels, damage);
-#endif
-#ifdef VT_HAS_OPENGL
-    if (renderer->backend == RN_RENDER_BACKEND_OPENGL)
-      result = _gl_import(&next, info, pixels, damage);
-#endif
+    result = _import(&next, info, pixels, damage);
 
     if (pixels && !cached)
       munmap(pixels, info->size);
     if (result != RN_OK)
       goto fail;
+  }
 
-    /* cache the imported DMA-BUF */
+#ifdef VT_HAS_OPENGL
+  if (renderer->backend == RN_RENDER_BACKEND_OPENGL) {
+    struct rn_gl_image_handles_t handles;
+    result = rn_gl_image_get_handles(renderer->state, &next.image, &handles);
+    if (result != RN_OK)
+      goto fail;
+
+    next.gl_texture = handles.texture;
+  }
+#endif
+
+  if (entry) {
+    if (!entry->users)
+      renderer->idle_count--;
+
+    entry->users++;
+    wl_list_remove(&entry->link);
+    wl_list_insert(&renderer->cache, &entry->link);
+  } else {
     _cache(&next);
   }
 
@@ -565,7 +515,7 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
 
 fail:
   if (!reuse && !entry && next.image.width)
-    rn_texture_release(renderer->state, &next.image);
+    rn_image_release(renderer->state, &next.image);
   vt_buffer_unref(next.buffer);
   return result;
 }
