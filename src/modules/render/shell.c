@@ -42,7 +42,6 @@
 
 struct vt_render_shell_t {
   struct vt_state_t              *state;
-  struct wl_region               *empty_input;
   struct wl_list                  targets;
   struct rn_state_t              *runara;
   struct vt_render_t             *imports;
@@ -431,22 +430,11 @@ static struct vt_render_target_t *_create_target(struct vt_render_shell_t *r,
   if (!surface)
     return NULL;
 
-  /* an empty region leaves input with the windows underneath */
-
-  /* TODO: The server should do this internally, it should automatically treat
-   * shells as having empty input. */
-  if (!r->empty_input)
-    r->empty_input = wl_compositor_create_region(output->shell->compositor);
-
-  if (!r->empty_input)
-    return NULL;
-
   struct vt_render_target_t *target = calloc(1, sizeof(*target));
 
   if (!target)
     return NULL;
 
-  wl_surface_set_input_region(surface, r->empty_input);
   target->renderer = r;
   target->output = output;
   target->surface = surface;
@@ -680,9 +668,6 @@ bool vt_render_shell_fini(struct vt_render_shell_t *r) {
 
   if (!_finish(r))
     return false;
-
-  if (r->empty_input)
-    wl_region_destroy(r->empty_input);
 
   free(r);
   return true;

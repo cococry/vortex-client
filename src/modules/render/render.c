@@ -343,8 +343,9 @@ static bool _protect_reads(struct vt_render_image_t *image) {
   if (fd < 0)
     return true; /* runara already finished the reads synchronously. */
 
-  /* wait for the release fence */
   bool ok = _release_fence(image->buffer, fd);
+  /* block and wait for the release fence if attaching the to buffer lease
+   * failed */
   if (!ok) {
     struct pollfd wait = {.fd = fd, .events = POLLIN};
     int           status;
