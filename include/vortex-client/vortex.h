@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/select.h>
+#include <time.h>
 
 struct wl_display;
 struct wl_output;
@@ -239,6 +240,11 @@ void vt_set_auto_commit(struct vt_state_t *state, bool enabled);
  * readiness alone, or -1 on failure. Attached displays use the host's event
  * loop. */
 int vt_handle_events(struct vt_state_t *state, const sigset_t *mask);
+
+/* Like vt_handle_events(), with an optional relative timeout.
+ * Returns zero if the timeout expires before any events arrive. */
+int vt_handle_events_timeout(struct vt_state_t *state, const sigset_t *mask,
+                             const struct timespec *timeout);
 
 /* Process available events without waiting for input.
  * Call before drawing or when the display fd is ready. Returns the number of

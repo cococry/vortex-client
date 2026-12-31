@@ -78,7 +78,7 @@ static bool _commit_ready(const struct vt_state_t *state);
 static int  _flush(struct vt_state_t *state);
 static int  _dispatch_pending(struct vt_state_t *state);
 static int  _handle_events(struct vt_state_t *state, bool wait,
-                           const sigset_t *mask);
+                           const sigset_t *mask, const struct timespec *timeout);
 static void _global(void *data, struct wl_registry *registry, uint32_t name,
                     const char *interface, uint32_t version);
 static void _global_remove(void *data, struct wl_registry *registry,
@@ -398,7 +398,8 @@ static int _dispatch_pending(struct vt_state_t *state) {
 }
 
 static int _handle_events(struct vt_state_t *state, bool wait,
-                          const sigset_t *mask) {
+                          const sigset_t        *mask,
+                          const struct timespec *timeout) {
   if (!state || (wait && state->borrowed)) {
     errno = EINVAL;
     return -1;
@@ -428,7 +429,7 @@ static int _handle_events(struct vt_state_t *state, bool wait,
                       .events = vt_get_poll_events(state)};
   /* an EGL or WSI read may have queued callbacks before we got here */
   const struct timespec now = {0};
-  int result = ppoll(&fd, 1, wait && !count ? NULL : &now, mask);
+  int result = ppoll(&fd, 1, wait && !count ? timeout : &now, mask);
 
   if (result <= 0 || !(fd.revents & (POLLIN | POLLERR | POLLHUP))) {
     wl_display_cancel_read(state->display);
@@ -1052,11 +1053,16 @@ void vt_set_auto_commit(struct vt_state_t *state, bool enabled) {
 }
 
 int vt_handle_events(struct vt_state_t *state, const sigset_t *mask) {
-  return _handle_events(state, true, mask);
+  return _handle_events(state, true, mask, NULL);
+}
+
+int vt_handle_events_timeout(struct vt_state_t *state, const sigset_t *mask,
+                             const struct timespec *timeout) {
+  return _handle_events(state, true, mask, timeout);
 }
 
 int vt_poll(struct vt_state_t *state) {
-  return _handle_events(state, false, NULL);
+  return _handle_events(state, false, NULL, NULL);
 }
 
 int vt_dispatch(struct vt_state_t *state) {
