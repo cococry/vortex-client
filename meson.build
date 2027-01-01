@@ -15,7 +15,7 @@ vortex_client_inc = include_directories('include')
 dep_wayland_client = dependency('wayland-client')
 dep_xkbcommon = dependency('xkbcommon')
 
-vortex_protocols = subproject('vortex-protocols', version: '>=1.0.0').get_variable('vortex_protocols')
+vortex_protocols = subproject('vortex-protocols', version: '>=1.1.0').get_variable('vortex_protocols')
 
 wayland_scanner = find_program('wayland-scanner')
 protocol_sources = []
