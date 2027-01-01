@@ -24,6 +24,7 @@
 
 #include "internal.h"
 #include "vt-surface-v2-client-protocol.h"
+#include "vt_shm_mapping.h"
 
 #include "vt-shell-v2-client-protocol.h"
 #include "vt-window-list-v2-client-protocol.h"
@@ -34,6 +35,7 @@
 #include <wayland-client.h>
 
 struct storage_t {
+  const void             *mapping;
   struct vt_buffer_info_t info;
   unsigned                refs;
 };
@@ -55,6 +57,7 @@ struct vt_surface_t {
 
 struct vt_buffer_t {
   struct storage_t            *storage;
+  const void                  *mapping;
   struct vt_surface_buffer_v2 *proxy;
   struct vt_surface_t         *surface;
   struct vt_buffer_info_t      info;
@@ -82,6 +85,14 @@ static void _dmabuf(void *data, struct vt_surface_buffer_v2 *proxy,
                     uint32_t storage_lo);
 static void _plane(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
                    uint32_t offset, uint32_t stride);
+static void _shm_pool(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
+                      uint32_t size);
+static void _shm_layout(struct vt_buffer_t *buffer, uint32_t size,
+                        uint32_t offset, uint32_t width, uint32_t height,
+                        uint32_t stride, uint32_t format);
+static void _shm_region(void *data, struct vt_surface_buffer_v2 *proxy,
+                        uint32_t slot, uint32_t offset, uint32_t width,
+                        uint32_t height, uint32_t stride, uint32_t format);
 static void _shm(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
                  uint32_t width, uint32_t height, uint32_t stride,
                  uint32_t format, uint32_t size);
@@ -111,6 +122,8 @@ static const struct vt_surface_buffer_v2_listener buffer_listener = {
     .dmabuf = _dmabuf,
     .plane = _plane,
     .shm = _shm,
+    .shm_pool = _shm_pool,
+    .shm_region = _shm_region,
     .acquire_fence = _acquire,
     .ready = _ready,
     .store = _store,
@@ -229,15 +242,71 @@ static void _plane(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
   info->strides[i] = stride;
 }
 
-static void _shm(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
-                 uint32_t width, uint32_t height, uint32_t stride,
-                 uint32_t format, uint32_t size) {
+static void _shm_pool(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
+                      uint32_t size) {
   struct vt_buffer_t *buffer = data;
+
+  if (buffer->info.planes || !size) {
+    close(fd);
+    buffer->surface->window->shell->error = EPROTO;
+    return;
+  }
+
+  buffer->info.size = size;
+  _plane(data, proxy, fd, 0, 0);
+}
+
+static void _shm_layout(struct vt_buffer_t *buffer, uint32_t size,
+                        uint32_t offset, uint32_t width, uint32_t height,
+                        uint32_t stride, uint32_t format) {
+  uint64_t row = (uint64_t)width * 4;
+
+  /* the last row can end right at the end of the pool */
+  if (!width || !height || stride < row ||
+      (format != WL_SHM_FORMAT_ARGB8888 && format != WL_SHM_FORMAT_XRGB8888) ||
+      offset > size || (uint64_t)(height - 1) * stride + row > size - offset) {
+    buffer->surface->window->shell->error = EPROTO;
+    return;
+  }
+
   buffer->info.width = width;
   buffer->info.height = height;
   buffer->info.format = format;
-  buffer->info.size = size;
-  _plane(data, proxy, fd, 0, stride);
+  buffer->info.size = (height - 1) * stride + row;
+  buffer->info.offsets[0] = offset;
+  buffer->info.strides[0] = stride;
+}
+
+static void _shm_region(void *data, struct vt_surface_buffer_v2 *proxy,
+                        uint32_t slot, uint32_t offset, uint32_t width,
+                        uint32_t height, uint32_t stride, uint32_t format) {
+  (void)proxy;
+  struct vt_buffer_t  *buffer = data;
+  struct vt_surface_t *surface = buffer->surface;
+  struct storage_t    *pool = slot < 4 ? surface->storage[slot] : NULL;
+
+  if (!pool || pool->info.dmabuf || pool->info.width ||
+      (buffer->info.planes && buffer->storage != pool)) {
+    surface->window->shell->error = EPROTO;
+    return;
+  }
+
+  /* store already took a reference on the first frame */
+  if (!buffer->storage) {
+    buffer->storage = pool;
+    pool->refs++;
+    buffer->info.fds[0] = pool->info.fds[0];
+    buffer->info.planes = 1;
+  }
+
+  _shm_layout(buffer, pool->info.size, offset, width, height, stride, format);
+}
+
+static void _shm(void *data, struct vt_surface_buffer_v2 *proxy, int fd,
+                 uint32_t width, uint32_t height, uint32_t stride,
+                 uint32_t format, uint32_t size) {
+  _shm_pool(data, proxy, fd, size);
+  _shm_layout(data, size, 0, width, height, stride, format);
 }
 
 static void _acquire(void *data, struct vt_surface_buffer_v2 *proxy, int fd) {
@@ -253,6 +322,7 @@ static void _unref_storage(struct storage_t *storage) {
   for (uint32_t i = 0; i < storage->info.planes; i++)
     close(storage->info.fds[i]);
 
+  vt_shm_unmap(storage->mapping);
   free(storage);
 }
 
@@ -282,6 +352,7 @@ static void _store(void *data, struct vt_surface_buffer_v2 *proxy,
   /* surface->storage[slot] and buffer->storage are the two references */
   storage->refs = 2;
   storage->info = buffer->info;
+  storage->mapping = NULL;
 
   /* unref the old storage at the slot */
   _unref_storage(surface->storage[slot]);
@@ -445,6 +516,25 @@ vt_buffer_get_info(const struct vt_buffer_t *buffer) {
   return buffer ? &buffer->info : NULL;
 }
 
+const void *vt_buffer_get_shm_data(struct vt_buffer_t *buffer) {
+  if (!buffer || buffer->info.dmabuf || buffer->info.planes != 1)
+    return NULL;
+
+  /* a reused lease borrows both the fd and the mapping from its slot */
+  struct storage_t *storage = buffer->storage;
+  const void      **mapping = storage ? &storage->mapping : &buffer->mapping;
+
+  if (!*mapping) {
+    size_t size = storage ? storage->info.size : buffer->info.size;
+    *mapping = vt_shm_map(buffer->info.fds[0], size);
+
+    if (!*mapping)
+      return NULL;
+  }
+
+  return (const uint8_t *)*mapping + buffer->info.offsets[0];
+}
+
 bool vt_buffer_follows(const struct vt_buffer_t *buffer,
                        const struct vt_buffer_t *previous) {
   return buffer->previous_id && buffer->previous_id == previous->frame_id;
@@ -471,6 +561,8 @@ void vt_buffer_unref(struct vt_buffer_t *buffer) {
   if (buffer->storage) {
     _unref_storage(buffer->storage);
   } else {
+    vt_shm_unmap(buffer->mapping);
+
     for (uint32_t i = 0; i < buffer->info.planes; i++)
       close(buffer->info.fds[i]);
   }

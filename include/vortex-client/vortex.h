@@ -504,9 +504,12 @@ enum vt_surface_role_t {
 };
 
 /* Describe one borrowed buffer. All file descriptors belong to the lease.
- * SHM has one sealed plane and a byte size. DMA-BUF uses DRM fourcc formats,
- * a modifier and up to four planes. You must wait for acquire_fence when it is
- * >= 0. */
+ * SHM has one plane. offsets[0] is the start in the pool and size is the
+ * payload through the last pixel. Pools may be truncated by their producer.
+ * Use vt_buffer_get_shm_data for safe reads.
+ *
+ * DMA-BUF uses DRM fourcc formats, a modifier and up to four planes.
+ * Wait for acquire_fence when it is >= 0. */
 struct vt_buffer_info_t {
   bool     dmabuf;
   uint32_t width, height, format, size, planes;
@@ -570,6 +573,11 @@ struct vt_buffer_t *vt_buffer_ref(struct vt_buffer_t *buffer);
 /* Return the read-only description of a retained or borrowed buffer. */
 const struct vt_buffer_info_t *
 vt_buffer_get_info(const struct vt_buffer_t *buffer);
+
+/* Read-only SHM pixels at the buffer offset, valid while holding the lease.
+ * Returns NULL on mapping failure or for a DMA-BUF buffer. A truncated mapping
+ * that faults is replaced with zeros. */
+const void *vt_buffer_get_shm_data(struct vt_buffer_t *buffer);
 
 /* Add a sync file for a GPU read. The caller retains ownership of the FD. */
 bool vt_buffer_add_release_fence(struct vt_buffer_t *buffer, int fence);
