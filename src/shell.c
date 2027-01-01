@@ -490,7 +490,8 @@ static void _global(void *data, struct wl_registry *registry, uint32_t name,
   }
 
   if (!strcmp(interface, vt_shell_v2_interface.name) && !shell->proxy) {
-    shell->proxy = wl_registry_bind(registry, name, &vt_shell_v2_interface, 1);
+    shell->proxy = wl_registry_bind(registry, name, &vt_shell_v2_interface,
+                                    version < 2 ? version : 2);
     if (shell->proxy)
       vt_shell_v2_add_listener(shell->proxy, &shell_listener, shell);
     else

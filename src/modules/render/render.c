@@ -29,13 +29,10 @@
 #endif
 
 #include <errno.h>
-#include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client-protocol.h>
 
@@ -52,40 +49,6 @@ static rn_result_t _import(struct vt_render_image_t      *out,
                            const struct vt_buffer_info_t *info,
                            const void                    *pixels,
                            const struct rn_box_u32_t     *damage);
-
-static void *_render_map_shm(struct vt_render_t *renderer, int fd,
-                             const struct stat *st, size_t size, bool *cached);
-
-static void *_render_map_shm(struct vt_render_t *renderer, int fd,
-                             const struct stat *st, size_t size, bool *cached) {
-  for (size_t i = 0; i < MAX_SHM_MAPPINGS; i++) {
-    struct shm_mapping_t *m = &renderer->mappings[i];
-
-    if (m->size == size && m->device == st->st_dev && m->inode == st->st_ino) {
-      *cached = true;
-      return m->pixels;
-    }
-  }
-
-  void *pixels = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
-  if (pixels == MAP_FAILED || size > 4 * 1024 * 1024)
-    return pixels;
-
-  int seals = fcntl(fd, F_GET_SEALS);
-  if (seals < 0 || !(seals & F_SEAL_FUTURE_WRITE) || !(seals & F_SEAL_SHRINK))
-    return pixels;
-
-  /* the mapping pins the inode. only sample it with a matching live lease. */
-  struct shm_mapping_t *m =
-      &renderer->mappings[renderer->next_mapping++ % MAX_SHM_MAPPINGS];
-
-  if (m->pixels)
-    munmap(m->pixels, m->size);
-
-  *m = (struct shm_mapping_t){st->st_dev, st->st_ino, size, pixels};
-  *cached = true;
-  return pixels;
-}
 
 static struct cached_image_t *_lookup(struct vt_render_t       *renderer,
                                       const struct vt_buffer_t *buffer) {
@@ -243,13 +206,6 @@ bool vt_render_fini(struct vt_render_t *renderer) {
   if (!_current(renderer)) {
     errno = EINVAL;
     return false;
-  }
-
-  for (size_t i = 0; i < MAX_SHM_MAPPINGS; i++) {
-    struct shm_mapping_t *m = &renderer->mappings[i];
-
-    if (m->pixels)
-      munmap(m->pixels, m->size);
   }
 
   struct cached_image_t *entry, *next;
@@ -451,19 +407,12 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
     if (result != RN_OK)
       goto fail;
   } else {
-    bool  cached = false;
-    void *pixels = NULL;
+    const void *pixels = NULL;
+
     if (!info->dmabuf) {
-      /* TODO: SHM importing needs to be reworked completely. */
-      struct stat st;
-      if (info->planes != 1 || !info->size ||
-          (info->format != WL_SHM_FORMAT_ARGB8888 &&
-           info->format != WL_SHM_FORMAT_XRGB8888) ||
-          fstat(info->fds[0], &st) < 0 || st.st_size < info->size)
-        goto fail;
-      pixels =
-          _render_map_shm(renderer, info->fds[0], &st, info->size, &cached);
-      if (pixels == MAP_FAILED) {
+      pixels = vt_buffer_get_shm_data(buffer);
+
+      if (!pixels) {
         result = RN_ERROR_BACKEND;
         goto fail;
       }
@@ -471,8 +420,6 @@ rn_result_t vt_render_import(struct vt_render_t       *renderer,
 
     result = _import(&next, info, pixels, damage);
 
-    if (pixels && !cached)
-      munmap(pixels, info->size);
     if (result != RN_OK)
       goto fail;
   }

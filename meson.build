@@ -1,7 +1,7 @@
 project(
   'vortex-client',
   'c',
-  version: '1.1.0',
+  version: '1.2.0',
   meson_version: '>=1.1',
   default_options: [
     'default_library=shared',
