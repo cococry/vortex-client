@@ -31,6 +31,12 @@ foreach protocol : ['vt-shell-v2', 'vt-keybinds-v2', 'vt-window-list-v2', 'vt-su
   endforeach
 endforeach
 
+shm_mapping_dep = declare_dependency(
+  sources: files('src/shm/vt_shm_mapping.c'),
+  dependencies: dependency('threads'),
+  include_directories: include_directories('src/shm'),
+)
+
 client_deps = [dep_wayland_client, dep_xkbcommon]
 client_public_deps = []
 client_modules = []
@@ -45,7 +51,7 @@ vortex_client_lib = library(
   'vortex-client',
   sources: ['src/client.c', 'src/shell.c', 'src/surface.c'] + protocol_sources,
   include_directories: vortex_client_inc,
-  dependencies: client_deps,
+  dependencies: client_deps + [shm_mapping_dep],
   link_whole: client_modules,
   install: true,
 )
